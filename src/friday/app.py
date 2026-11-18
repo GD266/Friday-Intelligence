@@ -9,6 +9,7 @@ from friday.config import load_settings
 from friday.core.logging import get_logger, setup_logging
 from friday.core.service import CoreService
 from friday.ui import MainWindow, create_application
+from friday.ui.theme import apply_theme
 
 logger = get_logger(__name__)
 
@@ -38,8 +39,9 @@ def main() -> int:
     setup_logging(settings.app.log_level)
     logger.info("Starting FRIDAY 2.0 v%s", settings.app.version)
 
-    # Create Qt application
+    # Create Qt application and apply the configured theme before any window
     app = create_application()
+    apply_theme(app, settings.ui.theme)
 
     # Create core service
     core = CoreService(settings=settings)

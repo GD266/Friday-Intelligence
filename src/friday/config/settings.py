@@ -73,6 +73,16 @@ class UISettings(BaseModel):
     window_height: int = 600
     theme: str = "system"
 
+    @field_validator("theme")
+    @classmethod
+    def _validate_theme(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("system", "dark", "light"):
+            raise ValueError(
+                "theme must be one of: system, dark, light"
+            )
+        return normalized
+
 
 def get_default_voice_tmp_dir() -> str:
     """Return the spec TTS temp directory (%LOCALAPPDATA%\\Friday\\tmp\\tts)."""

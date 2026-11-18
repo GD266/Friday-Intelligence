@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from friday.ui.theme import set_role, set_ui_role
+
 
 class ConfirmDialog(QDialog):
     """Ask the user to approve or deny one tool call. Deny is the default."""
@@ -36,7 +38,7 @@ class ConfirmDialog(QDialog):
 
         layout = QVBoxLayout(self)
         title = QLabel(f"Tool: {self.tool_name}")
-        title.setStyleSheet("font-size: 14px; font-weight: bold;")
+        set_ui_role(title, "sectionTitle")
         layout.addWidget(title)
 
         description = QLabel(self.description)
@@ -44,7 +46,7 @@ class ConfirmDialog(QDialog):
         layout.addWidget(description)
 
         arguments_label = QLabel("Arguments")
-        arguments_label.setStyleSheet("font-weight: bold;")
+        set_ui_role(arguments_label, "sectionTitle")
         layout.addWidget(arguments_label)
 
         self._arguments_view = QPlainTextEdit()
@@ -59,11 +61,13 @@ class ConfirmDialog(QDialog):
 
         self._approve_button = QPushButton("Approve")
         self._approve_button.setAutoDefault(False)
+        set_role(self._approve_button, "secondary")
         self._approve_button.clicked.connect(self.accept)
 
         self._deny_button = QPushButton("Deny")
         self._deny_button.setDefault(True)
         self._deny_button.setAutoDefault(True)
+        set_role(self._deny_button, "primary")
         self._deny_button.clicked.connect(self.reject)
 
         button_row.addWidget(self._approve_button)

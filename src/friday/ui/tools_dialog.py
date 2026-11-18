@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from friday.tools.audit import ToolAuditEntry
 from friday.tools.registry import ToolInfo
+from friday.ui.theme import set_role, set_ui_role
 
 
 def _short_time(timestamp: str) -> str:
@@ -48,14 +49,14 @@ class ToolsDialog(QDialog):
         layout = QVBoxLayout(self)
 
         self._status_label = QLabel("Registered tools")
-        self._status_label.setStyleSheet("font-weight: bold;")
+        set_ui_role(self._status_label, "sectionTitle")
         layout.addWidget(self._status_label)
 
         self._tools_list = QListWidget()
         layout.addWidget(self._tools_list, 1)
 
         audit_label = QLabel("Recent tool calls (last 20)")
-        audit_label.setStyleSheet("font-weight: bold;")
+        set_ui_role(audit_label, "sectionTitle")
         layout.addWidget(audit_label)
 
         self._audit_table = QTableWidget(0, 4)
@@ -72,6 +73,7 @@ class ToolsDialog(QDialog):
         button_row.addStretch(1)
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.accept)
+        set_role(close_button, "secondary")
         button_row.addWidget(close_button)
         layout.addLayout(button_row)
 

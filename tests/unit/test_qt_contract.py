@@ -16,7 +16,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QIODevice
+from PySide6.QtCore import QIODevice, Qt
 from PySide6.QtMultimedia import (
     QAudio,
     QAudioDevice,
@@ -29,7 +29,12 @@ from PySide6.QtWidgets import QApplication
 
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = ROOT / "src" / "friday" / "ui"
-SOURCES = (UI_DIR / "audio_recorder.py", UI_DIR / "audio_player.py")
+SOURCES = (
+    UI_DIR / "audio_recorder.py",
+    UI_DIR / "audio_player.py",
+    UI_DIR / "theme.py",
+    UI_DIR / "icons.py",
+)
 
 
 def _qt_names(tree: ast.Module) -> dict[str, object]:
@@ -155,3 +160,25 @@ def test_real_qaudio_source_constructs_with_default_device(
         assert source.format().sampleRate() > 0
     finally:
         source.deleteLater()
+
+
+def test_qsvg_renderer_ships_with_pyside6_essentials() -> None:
+    """The icon renderer comes from the bundled QtSvg module."""
+    from PySide6.QtSvg import QSvgRenderer
+
+    assert QSvgRenderer.__module__ == "PySide6.QtSvg"
+
+
+def test_qstylehints_exposes_the_os_color_scheme(qt_app: QApplication) -> None:
+    """System theme detection uses the real QStyleHints API."""
+    hints = qt_app.styleHints()
+    assert hasattr(hints, "colorScheme")
+    assert hasattr(hints, "setColorScheme")
+    assert hasattr(Qt, "ColorScheme")
+
+
+def test_qtextdocument_has_a_default_stylesheet() -> None:
+    """Transcript styling relies on the real document stylesheet hook."""
+    from PySide6.QtGui import QTextDocument
+
+    assert hasattr(QTextDocument, "setDefaultStyleSheet")

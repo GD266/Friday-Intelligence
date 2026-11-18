@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
 )
 
 from friday.memory.facts import MAX_FACTS, Fact
+from friday.ui.icons import icon
+from friday.ui.theme import set_role, set_ui_role, tokens_for_app
 
 
 class MemoryDialog(QDialog):
@@ -35,7 +37,9 @@ class MemoryDialog(QDialog):
         self.resize(560, 380)
 
         layout = QVBoxLayout(self)
+        tokens = tokens_for_app()
         self._count_label = QLabel()
+        set_ui_role(self._count_label, "muted")
         layout.addWidget(self._count_label)
 
         self._list = QListWidget()
@@ -45,20 +49,31 @@ class MemoryDialog(QDialog):
 
         button_row = QHBoxLayout()
         self._add_button = QPushButton("Add")
+        set_role(self._add_button, "secondary")
+        self._add_button.setIcon(
+            icon("plus", tokens.text_secondary, 16)
+        )
         self._add_button.clicked.connect(self._on_add)
         button_row.addWidget(self._add_button)
 
         self._edit_button = QPushButton("Edit")
+        set_role(self._edit_button, "secondary")
+        self._edit_button.setIcon(
+            icon("edit", tokens.text_secondary, 16)
+        )
         self._edit_button.clicked.connect(self._on_edit)
         button_row.addWidget(self._edit_button)
 
         self._delete_button = QPushButton("Delete")
+        set_role(self._delete_button, "secondary")
+        self._delete_button.setIcon(icon("trash", tokens.danger, 16))
         self._delete_button.clicked.connect(self._on_delete)
         button_row.addWidget(self._delete_button)
 
         button_row.addStretch(1)
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.accept)
+        set_role(close_button, "secondary")
         button_row.addWidget(close_button)
         layout.addLayout(button_row)
         self._update_buttons()

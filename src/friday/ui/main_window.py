@@ -2,13 +2,14 @@
 
 import sys
 from datetime import datetime, timezone
+from html import escape
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QFont,
     QKeyEvent,
-    QPalette,
+    QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
 )
@@ -44,7 +45,17 @@ from friday.memory.search import SearchResult
 from friday.ui.audio_player import AudioPlayer
 from friday.ui.audio_recorder import AudioRecorder
 from friday.ui.confirm_dialog import ConfirmDialog
+from friday.ui.icons import icon
 from friday.ui.memory_dialog import MemoryDialog
+from friday.ui.theme import (
+    Tokens,
+    apply_font,
+    set_role,
+    set_ui_role,
+    set_voice_state,
+    tokens_for_app,
+    transcript_stylesheet,
+)
 from friday.ui.tools_dialog import ToolsDialog
 from friday.ui.voice_input import (
     VOICE_COMPLETED,
@@ -52,6 +63,7 @@ from friday.ui.voice_input import (
     VOICE_IDLE,
     VOICE_PROCESSING,
     VOICE_RECORDING,
+    VOICE_STATES,
     VoiceInputController,
     VoiceInputResult,
 )
@@ -109,6 +121,7 @@ class MainWindow(QMainWindow):
     def __init__(self, core_service: CoreService):
         super().__init__()
         self._core = core_service
+        self._tokens: Tokens = tokens_for_app(QApplication.instance())
         self._streaming = False
         self._assistant_open = False
         self._assistant_has_tokens = False
@@ -167,19 +180,19 @@ class MainWindow(QMainWindow):
         outer_layout.setContentsMargins(12, 12, 12, 12)
 
         sidebar = QWidget()
+        set_ui_role(sidebar, "sidebar")
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(6)
 
         sidebar_title = QLabel("Conversations")
-        sidebar_title.setStyleSheet(
-            "font-size: 14px; font-weight: bold;"
-        )
+        set_ui_role(sidebar_title, "sectionTitle")
         sidebar_layout.addWidget(sidebar_title)
 
         self._search_box = QLineEdit()
         self._search_box.setPlaceholderText("Search chats...")
         self._search_box.setClearButtonEnabled(True)
+        set_ui_role(self._search_box, "search")
         self._search_box.textChanged.connect(self._on_search_text_changed)
         sidebar_layout.addWidget(self._search_box)
 
@@ -191,6 +204,7 @@ class MainWindow(QMainWindow):
         self._conversation_list = QListWidget()
         self._conversation_list.setMinimumWidth(200)
         self._conversation_list.setMaximumWidth(260)
+        set_ui_role(self._conversation_list, "conversationList")
         self._conversation_list.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
@@ -211,36 +225,50 @@ class MainWindow(QMainWindow):
 
         status_row = QHBoxLayout()
         self._status_label = QLabel("Core: running | Idle")
-        self._status_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        set_ui_role(self._status_label, "status")
         status_row.addWidget(self._status_label)
 
         self._facts_status_label = QLabel("Using 0 facts")
+        set_ui_role(self._facts_status_label, "muted")
         status_row.addWidget(self._facts_status_label)
         status_row.addStretch(1)
         self._memory_button = QPushButton("Memory")
+        self._decorate_button(
+            self._memory_button,
+            "secondary",
+            "brain",
+            self._tokens.text_secondary,
+        )
         self._memory_button.clicked.connect(self._on_memory_clicked)
         status_row.addWidget(self._memory_button)
         self._tools_button = QPushButton("Tools")
+        self._decorate_button(
+            self._tools_button,
+            "secondary",
+            "wrench",
+            self._tokens.text_secondary,
+        )
         self._tools_button.clicked.connect(self._on_tools_clicked)
         status_row.addWidget(self._tools_button)
         self._ping_button = QPushButton("Ping core")
+        set_role(self._ping_button, "ghost")
         self._ping_button.clicked.connect(self._on_ping_clicked)
         status_row.addWidget(self._ping_button)
         layout.addLayout(status_row)
 
         self._output_label = QLabel("Output will appear here...")
         self._output_label.setWordWrap(True)
-        self._output_label.setStyleSheet(
-            "font-family: monospace; font-size: 12px;"
-        )
+        set_ui_role(self._output_label, "caption")
         layout.addWidget(self._output_label)
 
         self._transcript = QTextEdit()
         self._transcript.setReadOnly(True)
-        self._transcript.setStyleSheet(
-            "QTextEdit { border: 1px solid palette(mid); "
-            "border-radius: 4px; padding: 8px; }"
+        set_ui_role(self._transcript, "transcript")
+        document = self._transcript.document()
+        document.setDefaultStyleSheet(
+            transcript_stylesheet(self._tokens)
         )
+        document.setDefaultFont(apply_font())
         layout.addWidget(self._transcript, 1)
 
         self._input = ChatInput()
@@ -248,16 +276,23 @@ class MainWindow(QMainWindow):
             "Type a message... (Enter sends, Shift+Enter adds a newline)"
         )
         self._input.setFixedHeight(80)
+        set_ui_role(self._input, "chatInput")
         self._input.submit.connect(self._on_send_clicked)
         layout.addWidget(self._input)
 
         button_row = QHBoxLayout()
         self._send_button = QPushButton("Send")
+        self._decorate_button(
+            self._send_button, "primary", "send", self._tokens.on_accent
+        )
         self._send_button.clicked.connect(self._on_send_clicked)
         button_row.addWidget(self._send_button)
 
         self._stop_button = QPushButton("Stop")
         self._stop_button.setEnabled(False)
+        self._decorate_button(
+            self._stop_button, "danger-outline", "stop", self._tokens.danger
+        )
         self._stop_button.clicked.connect(self._on_stop_clicked)
         button_row.addWidget(self._stop_button)
 
@@ -271,12 +306,24 @@ class MainWindow(QMainWindow):
 
         self._stop_speaking_button = QPushButton("Stop speaking")
         self._stop_speaking_button.setEnabled(False)
+        self._decorate_button(
+            self._stop_speaking_button,
+            "secondary",
+            "speaker-off",
+            self._tokens.text_secondary,
+        )
         self._stop_speaking_button.clicked.connect(
             self._on_stop_speaking_clicked
         )
         button_row.addWidget(self._stop_speaking_button)
 
         self._voice_button = QPushButton("Record voice")
+        self._decorate_button(
+            self._voice_button,
+            "secondary",
+            "mic",
+            self._tokens.text_secondary,
+        )
         self._voice_button.setToolTip(
             "Record speech and insert the recognized text into the message "
             "box. Review and edit it before sending."
@@ -289,13 +336,32 @@ class MainWindow(QMainWindow):
             "Voice input only fills the message box; it never sends or runs "
             "commands automatically."
         )
+        set_voice_state(self._voice_status_label, VOICE_IDLE)
         button_row.addWidget(self._voice_status_label)
 
         self._new_chat_button = QPushButton("New chat")
+        self._decorate_button(
+            self._new_chat_button,
+            "secondary",
+            "plus",
+            self._tokens.text_secondary,
+        )
         self._new_chat_button.clicked.connect(self._on_new_chat_clicked)
         button_row.addWidget(self._new_chat_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
+
+    def _decorate_button(
+        self,
+        button: QPushButton,
+        role: str,
+        icon_name: str,
+        color: str,
+    ) -> None:
+        """Apply a theme role and a token-coloured icon to a button."""
+        set_role(button, role)
+        button.setIcon(icon(icon_name, color, 20))
+        button.setIconSize(QSize(16, 16))
 
     def _connect_signals(self) -> None:
         """Connect core service signals to UI slots."""
@@ -343,41 +409,40 @@ class MainWindow(QMainWindow):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         return cursor
 
+    def _block_format(self) -> QTextBlockFormat:
+        block_format = QTextBlockFormat()
+        block_format.setLineHeight(
+            150,
+            QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
+        )
+        block_format.setTopMargin(4)
+        block_format.setBottomMargin(4)
+        return block_format
+
     def _start_block(self, cursor: QTextCursor) -> None:
-        if not self._transcript.document().isEmpty():
-            cursor.insertBlock()
+        block_format = self._block_format()
+        if self._transcript.document().isEmpty():
+            cursor.setBlockFormat(block_format)
+        else:
+            cursor.insertBlock(block_format)
 
     def _commit(self, cursor: QTextCursor) -> None:
         self._transcript.setTextCursor(cursor)
         self._transcript.ensureCursorVisible()
 
-    def _palette_color(self, role: QPalette.ColorRole) -> QColor:
-        return self.palette().color(role)
-
     def _body_format(self) -> QTextCharFormat:
         text_format = QTextCharFormat()
-        text_format.setForeground(
-            self._palette_color(QPalette.ColorRole.Text)
-        )
+        text_format.setForeground(QColor(self._tokens.text))
         return text_format
 
-    def _is_dark_theme(self) -> bool:
-        return (
-            self._palette_color(QPalette.ColorRole.Base).lightness() < 128
-        )
-
     def _error_color(self) -> QColor:
-        if self._is_dark_theme():
-            return QColor("#ff7b72")
-        return QColor("#b00020")
+        return QColor(self._tokens.danger)
 
     def _cancelled_color(self) -> QColor:
-        if self._is_dark_theme():
-            return QColor("#e6b450")
-        return QColor("#8a6d00")
+        return QColor(self._tokens.warning)
 
     def _tool_color(self) -> QColor:
-        return self._palette_color(QPalette.ColorRole.Link)
+        return QColor(self._tokens.warning)
 
     def _append_tool_started(self, name: str, args_summary: str) -> None:
         """Append a tool activity line and remember its cursor position."""
@@ -386,10 +451,7 @@ class MainWindow(QMainWindow):
             self._assistant_has_tokens = False
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        label = QTextCharFormat()
-        label.setForeground(self._tool_color())
-        label.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText("Tool: ", label)
+        cursor.insertHtml('<span class="friday-tool">Tool: </span>')
         body = QTextCharFormat()
         body.setForeground(self._tool_color())
         cursor.insertText(f"{name}({args_summary})", body)
@@ -445,20 +507,16 @@ class MainWindow(QMainWindow):
     def _append_user(self, text: str) -> None:
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        label = QTextCharFormat()
-        label.setForeground(self._palette_color(QPalette.ColorRole.Link))
-        label.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText("You: ", label)
+        cursor.insertHtml('<span class="friday-user">You: </span>')
         cursor.insertText(text, self._body_format())
         self._commit(cursor)
 
     def _begin_assistant(self) -> None:
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        label = QTextCharFormat()
-        label.setForeground(self._palette_color(QPalette.ColorRole.Text))
-        label.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText("FRIDAY: ", label)
+        cursor.insertHtml(
+            '<span class="friday-assistant">FRIDAY: </span>'
+        )
         cursor.setCharFormat(self._body_format())
         self._commit(cursor)
         self._assistant_open = True
@@ -484,24 +542,30 @@ class MainWindow(QMainWindow):
         cursor = self._cursor_at_end()
         self._start_block(cursor)
         error_color = self._error_color()
-        label = QTextCharFormat()
-        label.setForeground(error_color)
-        label.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText(f"Error [{kind}]: ", label)
+        cursor.insertHtml(
+            '<span class="friday-error">'
+            f"Error [{escape(kind)}]: "
+            "</span>"
+        )
         body = QTextCharFormat()
         body.setForeground(error_color)
         cursor.insertText(message, body)
         self._commit(cursor)
 
-    def _append_notice(self, text: str) -> None:
+    def _append_notice(self, text: str, kind: str = "memory") -> None:
         """Append a memory/command confirmation line."""
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        label = QTextCharFormat()
-        label.setForeground(self._palette_color(QPalette.ColorRole.Link))
-        label.setFontWeight(QFont.Weight.Bold)
-        cursor.insertText("Memory: ", label)
-        cursor.insertText(text, self._body_format())
+        css_class = (
+            "friday-speech" if kind == "speech" else "friday-memory"
+        )
+        cursor.insertHtml(
+            f'<span class="{css_class}">Memory: </span>'
+        )
+        body = self._body_format()
+        if kind == "speech":
+            body.setForeground(QColor(self._tokens.success))
+        cursor.insertText(text, body)
         self._commit(cursor)
 
     # ------------------------------------------------------------------
@@ -708,7 +772,7 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _on_speech_notice(self, message: str) -> None:
         """Speech notice (e.g., privacy skip)."""
-        self._append_notice(message)
+        self._append_notice(message, kind="speech")
         self._output_label.setText(message)
 
     # ------------------------------------------------------------------
@@ -756,6 +820,14 @@ class MainWindow(QMainWindow):
         self._voice_status_label.setText(labels.get(state, "Voice"))
         self._voice_button.setText(buttons.get(state, "Record voice"))
         self._voice_button.setEnabled(self._core.is_running)
+        if state in VOICE_STATES:
+            set_voice_state(self._voice_status_label, state)
+        recording = state == VOICE_RECORDING
+        icon_name = "mic-active" if recording else "mic"
+        icon_color = (
+            self._tokens.accent if recording else self._tokens.text_secondary
+        )
+        self._voice_button.setIcon(icon(icon_name, icon_color, 20))
         if state == VOICE_RECORDING:
             self._output_label.setText(
                 "Listening... click the microphone button again to stop."
@@ -1026,8 +1098,12 @@ class MainWindow(QMainWindow):
             return
 
         menu = QMenu(self)
-        rename_action = menu.addAction("Rename")
-        delete_action = menu.addAction("Delete")
+        rename_action = menu.addAction(
+            icon("edit", self._tokens.text_secondary, 16), "Rename"
+        )
+        delete_action = menu.addAction(
+            icon("trash", self._tokens.danger, 16), "Delete"
+        )
         chosen = menu.exec(
             self._conversation_list.viewport().mapToGlobal(position)
         )
