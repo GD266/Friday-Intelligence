@@ -21,6 +21,7 @@ EXPECTED_NAMES = {
     "search",
     "trash",
     "edit",
+    "sidebar",
 }
 
 

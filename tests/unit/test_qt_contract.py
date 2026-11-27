@@ -16,7 +16,8 @@ import importlib
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QIODevice, Qt
+from PySide6.QtCore import QEvent, QIODevice, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import (
     QAudio,
     QAudioDevice,
@@ -25,7 +26,13 @@ from PySide6.QtMultimedia import (
     QMediaDevices,
     QMediaPlayer,
 )
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QApplication,
+    QSplitter,
+    QTextEdit,
+    QWidget,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = ROOT / "src" / "friday" / "ui"
@@ -175,6 +182,32 @@ def test_qstylehints_exposes_the_os_color_scheme(qt_app: QApplication) -> None:
     assert hasattr(hints, "colorScheme")
     assert hasattr(hints, "setColorScheme")
     assert hasattr(Qt, "ColorScheme")
+
+
+def test_layout_qt_names_exist_on_real_classes() -> None:
+    """Splitter, shortcut, viewport-margin, and event-filter APIs are real."""
+    for name in ("setHandleWidth", "setCollapsible", "setSizes"):
+        assert hasattr(QSplitter, name)
+    assert hasattr(QShortcut, "activated")
+    assert QKeySequence("Ctrl+B").toString() == "Ctrl+B"
+    assert hasattr(QAbstractScrollArea, "setViewportMargins")
+    assert hasattr(QAbstractScrollArea, "viewportMargins")
+    assert hasattr(QWidget, "installEventFilter")
+    assert hasattr(QWidget, "removeEventFilter")
+    for event_name in ("FocusIn", "FocusOut", "Paint", "Resize"):
+        assert hasattr(QEvent.Type, event_name)
+
+
+def test_real_viewport_margins_round_trip(qt_app: QApplication) -> None:
+    """The reading column relies on the real QAbstractScrollArea margins."""
+    edit = QTextEdit()
+    try:
+        edit.setViewportMargins(24, 0, 24, 0)
+        margins = edit.viewportMargins()
+        assert (margins.left(), margins.top()) == (24, 0)
+        assert (margins.right(), margins.bottom()) == (24, 0)
+    finally:
+        edit.deleteLater()
 
 
 def test_qtextdocument_has_a_default_stylesheet() -> None:

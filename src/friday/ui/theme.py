@@ -229,6 +229,41 @@ def build_stylesheet(tokens: Tokens) -> str:
         color: {t.text_muted};
         font-size: {FONT_SECONDARY}px;
     }}
+    QLabel[chip="true"] {{
+        background-color: {t.elevated};
+        color: {t.text_secondary};
+        border: 1px solid {t.border};
+        border-radius: {RADIUS_SMALL}px;
+        padding: 2px 8px;
+        font-size: {FONT_CAPTION}px;
+        font-weight: 600;
+    }}
+    QLabel[uiRole="wordmark"] {{
+        color: {t.text};
+        font-size: {FONT_TITLE}px;
+        font-weight: 700;
+        letter-spacing: 1px;
+    }}
+    QLabel[uiRole="empty"] {{
+        color: {t.text_muted};
+        font-size: {FONT_BODY}px;
+    }}
+    QFrame[uiRole="header"] {{
+        background-color: {t.window};
+        border: none;
+        border-bottom: 1px solid {t.border};
+    }}
+    QWidget[uiRole="footer"] {{
+        background-color: {t.window};
+    }}
+    QFrame[uiRole="composer"] {{
+        background-color: {t.surface};
+        border: 1px solid {t.border};
+        border-radius: {RADIUS_LARGE}px;
+    }}
+    QFrame[uiRole="composer"][focused="true"] {{
+        border: 1px solid {t.accent};
+    }}
     QLabel[voiceState="idle"] {{
         color: {t.text_secondary};
         border: 1px solid transparent;
@@ -516,7 +551,7 @@ def repolish(widget: QWidget) -> None:
 def set_ui_role(widget: QWidget, role: str) -> None:
     """Tag a widget with a structural role the stylesheet can target."""
     widget.setProperty("uiRole", role)
-    if role == "sidebar":
+    if role in ("sidebar", "header", "footer", "composer"):
         widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     repolish(widget)
 

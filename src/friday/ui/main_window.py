@@ -4,11 +4,22 @@ import sys
 from datetime import datetime, timezone
 from html import escape
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
     QKeyEvent,
+    QKeySequence,
+    QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -17,6 +28,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -28,6 +41,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
+    QSplitter,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -48,8 +63,10 @@ from friday.ui.confirm_dialog import ConfirmDialog
 from friday.ui.icons import icon
 from friday.ui.memory_dialog import MemoryDialog
 from friday.ui.theme import (
+    SPACING_SM,
     Tokens,
     apply_font,
+    repolish,
     set_role,
     set_ui_role,
     set_voice_state,
@@ -77,6 +94,66 @@ def _speech_tooltip(engine: str) -> str:
     if engine == "windows":
         return f"Spoken offline on this PC. {suffix}"
     return f"Reply text is sent to Microsoft to create the voice. {suffix}"
+
+
+MIN_WINDOW_WIDTH = 900
+MIN_WINDOW_HEIGHT = 600
+DEFAULT_WINDOW_WIDTH = 1100
+DEFAULT_WINDOW_HEIGHT = 720
+HEADER_HEIGHT = 52
+FOOTER_HEIGHT = 28
+SIDEBAR_WIDTH = 260
+SIDEBAR_MIN_WIDTH = 200
+READING_COLUMN_WIDTH = 820
+READING_COLUMN_MIN_MARGIN = 24
+INPUT_MAX_LINES = 6
+
+
+def reading_column_margin(width: int) -> int:
+    """Return the left/right margin that centers an 820 px reading column."""
+    return max(READING_COLUMN_MIN_MARGIN, (width - READING_COLUMN_WIDTH) // 2)
+
+
+def composer_input_height(
+    document_height: float,
+    line_height: int,
+    frame: int,
+    max_lines: int = INPUT_MAX_LINES,
+) -> int:
+    """Clamp the composer input height between one and ``max_lines`` lines."""
+    minimum = line_height + frame
+    maximum = line_height * max_lines + frame
+    return int(max(minimum, min(document_height + frame, maximum)))
+
+
+class _ResizeFilter(QObject):
+    """Run a callback whenever the watched widget is resized."""
+
+    def __init__(self, callback, parent: QObject | None = None):
+        super().__init__(parent)
+        self._callback = callback
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            self._callback()
+        return super().eventFilter(watched, event)
+
+
+class _ComposerFocusFilter(QObject):
+    """Mirror the input's focus into a ``focused`` property on the card."""
+
+    def __init__(self, composer: QWidget, parent: QObject | None = None):
+        super().__init__(parent)
+        self._composer = composer
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FocusIn:
+            self._composer.setProperty("focused", True)
+            repolish(self._composer)
+        elif event.type() == QEvent.Type.FocusOut:
+            self._composer.setProperty("focused", False)
+            repolish(self._composer)
+        return super().eventFilter(watched, event)
 
 
 def _relative_time(timestamp: str) -> str:
@@ -169,25 +246,135 @@ class MainWindow(QMainWindow):
 
     def _setup_ui(self) -> None:
         """Set up the user interface."""
+        settings = getattr(self._core, "_settings", None)
+        app_settings = getattr(settings, "app", None)
+        self._debug_enabled = bool(getattr(app_settings, "debug", False))
+        provider_settings = getattr(settings, "provider", None)
+        self._model_text = str(
+            getattr(provider_settings, "model", "") or ""
+        )
+        ui_settings = getattr(settings, "ui", None)
+        configured_width = getattr(
+            ui_settings, "window_width", DEFAULT_WINDOW_WIDTH
+        )
+        configured_height = getattr(
+            ui_settings, "window_height", DEFAULT_WINDOW_HEIGHT
+        )
+
         self.setWindowTitle("FRIDAY 2.0")
-        self.resize(780, 640)
+        self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        self.resize(
+            max(int(configured_width), MIN_WINDOW_WIDTH),
+            max(int(configured_height), MIN_WINDOW_HEIGHT),
+        )
 
         central = QWidget()
         self.setCentralWidget(central)
+        root_layout = QVBoxLayout(central)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
-        outer_layout = QHBoxLayout(central)
-        outer_layout.setSpacing(12)
-        outer_layout.setContentsMargins(12, 12, 12, 12)
+        self._header = QFrame()
+        set_ui_role(self._header, "header")
+        self._header.setFixedHeight(HEADER_HEIGHT)
+        header_layout = QHBoxLayout(self._header)
+        header_layout.setContentsMargins(12, 0, 12, 0)
+        header_layout.setSpacing(8)
 
-        sidebar = QWidget()
-        set_ui_role(sidebar, "sidebar")
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.setSpacing(6)
+        self._sidebar_toggle_button = QPushButton()
+        self._sidebar_toggle_button.setToolTip(
+            "Show/hide conversations (Ctrl+B)"
+        )
+        set_role(self._sidebar_toggle_button, "ghost")
+        self._sidebar_toggle_button.setIcon(
+            icon("sidebar", self._tokens.text_secondary, 20)
+        )
+        self._sidebar_toggle_button.setIconSize(QSize(16, 16))
+        self._sidebar_toggle_button.clicked.connect(self._toggle_sidebar)
+        header_layout.addWidget(self._sidebar_toggle_button)
+
+        self._wordmark_label = QLabel("FRIDAY")
+        set_ui_role(self._wordmark_label, "wordmark")
+        header_layout.addWidget(self._wordmark_label)
+
+        self._status_label = QLabel("Core: running | Idle")
+        set_ui_role(self._status_label, "status")
+        self._status_label.setProperty("chip", True)
+        repolish(self._status_label)
+        header_layout.addWidget(self._status_label)
+
+        self._facts_status_label = QLabel("Using 0 facts")
+        set_ui_role(self._facts_status_label, "muted")
+        self._facts_status_label.setProperty("chip", True)
+        repolish(self._facts_status_label)
+        header_layout.addWidget(self._facts_status_label)
+
+        self._model_label = QLabel()
+        set_ui_role(self._model_label, "muted")
+        self._model_label.setFixedWidth(160)
+        self._model_label.setToolTip(self._model_text)
+        self._update_model_label()
+        header_layout.addWidget(self._model_label)
+
+        header_layout.addStretch(1)
+
+        self._memory_button = QPushButton("Memory")
+        self._decorate_button(
+            self._memory_button,
+            "secondary",
+            "brain",
+            self._tokens.text_secondary,
+        )
+        self._memory_button.clicked.connect(self._on_memory_clicked)
+        header_layout.addWidget(self._memory_button)
+
+        self._tools_button = QPushButton("Tools")
+        self._decorate_button(
+            self._tools_button,
+            "secondary",
+            "wrench",
+            self._tokens.text_secondary,
+        )
+        self._tools_button.clicked.connect(self._on_tools_clicked)
+        header_layout.addWidget(self._tools_button)
+
+        # Debug-only control: kept out of every layout on purpose.
+        self._ping_button = QPushButton("Ping core")
+        set_role(self._ping_button, "ghost")
+        self._ping_button.clicked.connect(self._on_ping_clicked)
+        self._ping_button.setParent(self._header)
+        self._ping_button.adjustSize()
+        self._ping_button.setVisible(self._debug_enabled)
+        root_layout.addWidget(self._header)
+
+        self._splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter.setHandleWidth(1)
+        self._splitter.setChildrenCollapsible(False)
+        root_layout.addWidget(self._splitter, 1)
+
+        self._sidebar = QWidget()
+        set_ui_role(self._sidebar, "sidebar")
+        self._sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
+        sidebar_layout = QVBoxLayout(self._sidebar)
+        sidebar_layout.setContentsMargins(12, 12, 12, 12)
+        sidebar_layout.setSpacing(8)
 
         sidebar_title = QLabel("Conversations")
         set_ui_role(sidebar_title, "sectionTitle")
         sidebar_layout.addWidget(sidebar_title)
+
+        self._new_chat_button = QPushButton("New chat")
+        self._decorate_button(
+            self._new_chat_button,
+            "secondary",
+            "plus",
+            self._tokens.text_secondary,
+        )
+        self._new_chat_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self._new_chat_button.clicked.connect(self._on_new_chat_clicked)
+        sidebar_layout.addWidget(self._new_chat_button)
 
         self._search_box = QLineEdit()
         self._search_box.setPlaceholderText("Search chats...")
@@ -215,51 +402,19 @@ class MainWindow(QMainWindow):
             self._on_conversation_clicked
         )
         sidebar_layout.addWidget(self._conversation_list, 1)
-        outer_layout.addWidget(sidebar)
 
-        chat_panel = QWidget()
-        layout = QVBoxLayout(chat_panel)
-        layout.setSpacing(10)
-        layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(chat_panel, 1)
+        self._splitter.addWidget(self._sidebar)
+        self._splitter.setCollapsible(0, True)
 
-        status_row = QHBoxLayout()
-        self._status_label = QLabel("Core: running | Idle")
-        set_ui_role(self._status_label, "status")
-        status_row.addWidget(self._status_label)
-
-        self._facts_status_label = QLabel("Using 0 facts")
-        set_ui_role(self._facts_status_label, "muted")
-        status_row.addWidget(self._facts_status_label)
-        status_row.addStretch(1)
-        self._memory_button = QPushButton("Memory")
-        self._decorate_button(
-            self._memory_button,
-            "secondary",
-            "brain",
-            self._tokens.text_secondary,
-        )
-        self._memory_button.clicked.connect(self._on_memory_clicked)
-        status_row.addWidget(self._memory_button)
-        self._tools_button = QPushButton("Tools")
-        self._decorate_button(
-            self._tools_button,
-            "secondary",
-            "wrench",
-            self._tokens.text_secondary,
-        )
-        self._tools_button.clicked.connect(self._on_tools_clicked)
-        status_row.addWidget(self._tools_button)
-        self._ping_button = QPushButton("Ping core")
-        set_role(self._ping_button, "ghost")
-        self._ping_button.clicked.connect(self._on_ping_clicked)
-        status_row.addWidget(self._ping_button)
-        layout.addLayout(status_row)
-
-        self._output_label = QLabel("Output will appear here...")
-        self._output_label.setWordWrap(True)
-        set_ui_role(self._output_label, "caption")
-        layout.addWidget(self._output_label)
+        main_column = QWidget()
+        layout = QVBoxLayout(main_column)
+        layout.setSpacing(8)
+        layout.setContentsMargins(16, 12, 16, 8)
+        self._splitter.addWidget(main_column)
+        self._splitter.setStretchFactor(0, 0)
+        self._splitter.setStretchFactor(1, 1)
+        self._sidebar_width = SIDEBAR_WIDTH
+        self._splitter.setSizes([SIDEBAR_WIDTH, 840])
 
         self._transcript = QTextEdit()
         self._transcript.setReadOnly(True)
@@ -269,32 +424,59 @@ class MainWindow(QMainWindow):
             transcript_stylesheet(self._tokens)
         )
         document.setDefaultFont(apply_font())
-        layout.addWidget(self._transcript, 1)
+        self._transcript_resize_filter = _ResizeFilter(
+            self._apply_reading_column, self
+        )
+        self._transcript.installEventFilter(self._transcript_resize_filter)
+
+        self._transcript_panel = QWidget()
+        panel_layout = QGridLayout(self._transcript_panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.addWidget(self._transcript, 0, 0)
+
+        self._empty_state = QLabel(
+            "Hi, I'm FRIDAY\n"
+            "Type below, or press Record voice to dictate."
+        )
+        set_ui_role(self._empty_state, "empty")
+        self._empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_state.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        panel_layout.addWidget(
+            self._empty_state, 0, 0, Qt.AlignmentFlag.AlignCenter
+        )
+        layout.addWidget(self._transcript_panel, 1)
+
+        self._sidebar_shortcut = QShortcut(
+            QKeySequence("Ctrl+B"), self
+        )
+        self._sidebar_shortcut.activated.connect(self._toggle_sidebar)
+
+        self._composer = QFrame()
+        set_ui_role(self._composer, "composer")
+        self._composer.setProperty("focused", False)
+        composer_layout = QVBoxLayout(self._composer)
+        composer_layout.setContentsMargins(10, 10, 10, 10)
+        composer_layout.setSpacing(8)
 
         self._input = ChatInput()
         self._input.setPlaceholderText(
             "Type a message... (Enter sends, Shift+Enter adds a newline)"
         )
-        self._input.setFixedHeight(80)
         set_ui_role(self._input, "chatInput")
+        self._input.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self._input.submit.connect(self._on_send_clicked)
-        layout.addWidget(self._input)
+        self._input.textChanged.connect(self._apply_input_height)
+        composer_layout.addWidget(self._input)
+
+        self._composer_filter = _ComposerFocusFilter(self._composer, self)
+        self._input.installEventFilter(self._composer_filter)
 
         button_row = QHBoxLayout()
-        self._send_button = QPushButton("Send")
-        self._decorate_button(
-            self._send_button, "primary", "send", self._tokens.on_accent
-        )
-        self._send_button.clicked.connect(self._on_send_clicked)
-        button_row.addWidget(self._send_button)
-
-        self._stop_button = QPushButton("Stop")
-        self._stop_button.setEnabled(False)
-        self._decorate_button(
-            self._stop_button, "danger-outline", "stop", self._tokens.danger
-        )
-        self._stop_button.clicked.connect(self._on_stop_clicked)
-        button_row.addWidget(self._stop_button)
+        button_row.setSpacing(8)
 
         self._speak_checkbox = QCheckBox("Speak replies")
         self._speak_checkbox.setChecked(self._core.speech_enabled)
@@ -303,6 +485,7 @@ class MainWindow(QMainWindow):
         )
         self._speak_checkbox.toggled.connect(self._on_speak_toggled)
         button_row.addWidget(self._speak_checkbox)
+        button_row.addStretch(1)
 
         self._stop_speaking_button = QPushButton("Stop speaking")
         self._stop_speaking_button.setEnabled(False)
@@ -331,25 +514,129 @@ class MainWindow(QMainWindow):
         self._voice_button.clicked.connect(self._on_voice_clicked)
         button_row.addWidget(self._voice_button)
 
+        self._stop_button = QPushButton("Stop")
+        self._stop_button.setEnabled(False)
+        self._decorate_button(
+            self._stop_button, "danger-outline", "stop", self._tokens.danger
+        )
+        self._stop_button.clicked.connect(self._on_stop_clicked)
+        self._stop_button.setVisible(False)
+        button_row.addWidget(self._stop_button)
+
+        self._send_button = QPushButton("Send")
+        self._decorate_button(
+            self._send_button, "primary", "send", self._tokens.on_accent
+        )
+        self._send_button.clicked.connect(self._on_send_clicked)
+        button_row.addWidget(self._send_button)
+        composer_layout.addLayout(button_row)
+        layout.addWidget(self._composer)
+
+        self._footer = QWidget()
+        set_ui_role(self._footer, "footer")
+        self._footer.setFixedHeight(FOOTER_HEIGHT)
+        footer_layout = QHBoxLayout(self._footer)
+        footer_layout.setContentsMargins(4, 0, 4, 0)
+        footer_layout.setSpacing(8)
+
         self._voice_status_label = QLabel("Voice: idle")
         self._voice_status_label.setToolTip(
             "Voice input only fills the message box; it never sends or runs "
             "commands automatically."
         )
         set_voice_state(self._voice_status_label, VOICE_IDLE)
-        button_row.addWidget(self._voice_status_label)
+        footer_layout.addWidget(self._voice_status_label)
+        footer_layout.addStretch(1)
 
-        self._new_chat_button = QPushButton("New chat")
-        self._decorate_button(
-            self._new_chat_button,
-            "secondary",
-            "plus",
-            self._tokens.text_secondary,
+        self._output_label = QLabel("Output will appear here...")
+        self._output_label.setWordWrap(False)
+        self._output_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        self._new_chat_button.clicked.connect(self._on_new_chat_clicked)
-        button_row.addWidget(self._new_chat_button)
-        button_row.addStretch(1)
-        layout.addLayout(button_row)
+        self._output_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self._output_label.setMinimumWidth(0)
+        set_ui_role(self._output_label, "caption")
+        footer_layout.addWidget(self._output_label, 1)
+        layout.addWidget(self._footer)
+
+        self._apply_input_height()
+
+    def _apply_input_height(self) -> None:
+        """Grow the composer input from one to six lines, then scroll."""
+        document = self._input.document()
+        line_height = self._input.fontMetrics().lineSpacing()
+        frame = (
+            int(document.documentMargin()) * 2
+            + 2 * self._input.frameWidth()
+            + 2 * SPACING_SM
+        )
+        lines = 0
+        block = document.firstBlock()
+        while block.isValid():
+            block_layout = block.layout()
+            count = block_layout.lineCount() if block_layout else 0
+            lines += max(1, count)
+            block = block.next()
+        self._input.setFixedHeight(
+            composer_input_height(
+                lines * line_height, line_height, frame
+            )
+        )
+
+    def _update_model_label(self) -> None:
+        """Show the configured model name, elided, with the full tooltip."""
+        if not self._model_text:
+            self._model_label.setText("")
+            return
+        metrics = self._model_label.fontMetrics()
+        width = max(40, self._model_label.width())
+        self._model_label.setText(
+            metrics.elidedText(
+                self._model_text, Qt.TextElideMode.ElideRight, width
+            )
+        )
+        self._model_label.setToolTip(self._model_text)
+
+    def _apply_reading_column(self) -> None:
+        """Center the transcript's reading column on resize."""
+        margin = reading_column_margin(self._transcript.width())
+        if self._transcript.viewportMargins().left() == margin:
+            return
+        self._transcript.setViewportMargins(margin, 0, margin, 0)
+
+    def _update_empty_state(self) -> None:
+        """Show the welcome overlay only while the transcript is empty."""
+        self._empty_state.setVisible(
+            self._transcript.document().isEmpty()
+        )
+
+    def _toggle_sidebar(self) -> None:
+        """Hide or show the conversation sidebar (session only)."""
+        if self._sidebar.isVisible():
+            self._sidebar_width = self._sidebar.width()
+            self._sidebar.hide()
+            return
+        self._sidebar.show()
+        total = max(self._splitter.width(), self.width())
+        self._splitter.setSizes(
+            [self._sidebar_width, max(1, total - self._sidebar_width)]
+        )
+
+    def resizeEvent(self, event) -> None:
+        """Keep the reading column, model label, and debug ping placed."""
+        super().resizeEvent(event)
+        if getattr(self, "_transcript", None) is None:
+            return
+        self._apply_reading_column()
+        self._update_model_label()
+        ping = getattr(self, "_ping_button", None)
+        if ping is not None and ping.isVisible():
+            ping.move(
+                self._header.width() - ping.width() - 12,
+                (HEADER_HEIGHT - ping.height()) // 2,
+            )
 
     def _decorate_button(
         self,
@@ -429,6 +716,7 @@ class MainWindow(QMainWindow):
     def _commit(self, cursor: QTextCursor) -> None:
         self._transcript.setTextCursor(cursor)
         self._transcript.ensureCursorVisible()
+        self._update_empty_state()
 
     def _body_format(self) -> QTextCharFormat:
         text_format = QTextCharFormat()
@@ -575,6 +863,7 @@ class MainWindow(QMainWindow):
         self._streaming = streaming
         self._send_button.setEnabled(not streaming)
         self._stop_button.setEnabled(streaming)
+        self._stop_button.setVisible(streaming)
         if self._core.is_running:
             state = "Streaming..." if streaming else "Idle"
             self._status_label.setText(f"Core: running | {state}")
@@ -1014,6 +1303,7 @@ class MainWindow(QMainWindow):
             self._assistant_has_tokens = False
             self._transcript.clear()
             self._set_streaming(False)
+            self._update_empty_state()
         self._output_label.setText("Conversation deleted")
         if self._search_active:
             self._run_search()
@@ -1177,6 +1467,7 @@ class MainWindow(QMainWindow):
                         " (incomplete)", self._error_color()
                     )
         self._set_streaming(False)
+        self._update_empty_state()
 
     # ------------------------------------------------------------------
     # Core status / ping slots

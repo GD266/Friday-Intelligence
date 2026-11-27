@@ -69,8 +69,8 @@ class MemorySettings(BaseModel):
 class UISettings(BaseModel):
     """UI settings."""
 
-    window_width: int = 800
-    window_height: int = 600
+    window_width: int = 1100
+    window_height: int = 720
     theme: str = "system"
 
     @field_validator("theme")
@@ -285,8 +285,8 @@ calculator = "calc.exe"
 paint = "mspaint.exe"
 
 [ui]
-window_width = 800
-window_height = 600
+window_width = 1100
+window_height = 720
 theme = "system"
 
 [voice]

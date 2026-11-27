@@ -60,6 +60,10 @@ _PATHS: dict[str, str] = {
         '<path d="M4 20h4l10-10-4-4L4 16v4z"/>'
         '<path d="M13 6l4 4"/>'
     ),
+    "sidebar": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M9 4v16"/>'
+    ),
 }
 
 ICON_NAMES = tuple(_PATHS)
