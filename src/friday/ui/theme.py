@@ -104,6 +104,13 @@ FONT_SECONDARY = 13
 FONT_BODY = 14
 FONT_TITLE = 16
 
+CHIP_HEIGHT = 28
+CHIP_PADDING = 10
+CONVERSATION_ITEM_HEIGHT = 52
+SELECTION_EDGE = 3
+CHECK_INDICATOR_SIZE = 18
+CHECK_TEXT_GAP = CHECK_INDICATOR_SIZE + SPACING_SM
+
 WIDGET_ROLES = ("primary", "secondary", "ghost", "danger", "danger-outline")
 VOICE_STATES = ("idle", "recording", "processing", "completed", "error")
 
@@ -235,9 +242,9 @@ def build_stylesheet(tokens: Tokens) -> str:
     QLabel[chip="true"] {{
         background-color: {t.elevated};
         color: {t.text_secondary};
-        border: 1px solid {t.border};
-        border-radius: {RADIUS_SMALL}px;
-        padding: 2px 8px;
+        border: none;
+        border-radius: {RADIUS_LARGE}px;
+        padding: 0 {CHIP_PADDING}px;
         font-size: {FONT_CAPTION}px;
         font-weight: 600;
     }}
@@ -431,6 +438,16 @@ def build_stylesheet(tokens: Tokens) -> str:
         background-color: {t.accent};
         border-color: {t.accent};
     }}
+    QCheckBox[themedIndicator="true"] {{
+        padding-left: {CHECK_TEXT_GAP}px;
+        spacing: 0;
+    }}
+    QCheckBox[themedIndicator="true"]::indicator {{
+        width: 0;
+        height: 0;
+        border: none;
+        background-color: transparent;
+    }}
     QScrollBar:vertical {{
         background: transparent;
         width: 8px;
@@ -597,6 +614,11 @@ TOKENS_BY_MODE = {"dark": DARK, "light": LIGHT}
 
 
 __all__ = [
+    "CHECK_INDICATOR_SIZE",
+    "CHECK_TEXT_GAP",
+    "CHIP_HEIGHT",
+    "CHIP_PADDING",
+    "CONVERSATION_ITEM_HEIGHT",
     "DARK",
     "FONT_BODY",
     "FONT_CAPTION",
@@ -609,6 +631,7 @@ __all__ = [
     "RADIUS_LARGE",
     "RADIUS_MEDIUM",
     "RADIUS_SMALL",
+    "SELECTION_EDGE",
     "SPACING",
     "TOKENS_BY_MODE",
     "ThemeError",

@@ -58,6 +58,7 @@ SOURCES = (
     UI_DIR / "audio_player.py",
     UI_DIR / "theme.py",
     UI_DIR / "icons.py",
+    UI_DIR / "main_window.py",
     UI_DIR / "presence.py",
     UI_DIR / "transcript_render.py",
 )
@@ -215,6 +216,54 @@ def test_layout_qt_names_exist_on_real_classes() -> None:
     assert hasattr(QWidget, "removeEventFilter")
     for event_name in ("FocusIn", "FocusOut", "Paint", "Resize"):
         assert hasattr(QEvent.Type, event_name)
+
+
+def test_polish_qt_names_exist_on_real_pyside6() -> None:
+    """UI-4b delegate, elision, scrollbar, and checkbox APIs are real."""
+    from PySide6.QtGui import QFontMetrics, QPainterPath
+    from PySide6.QtWidgets import (
+        QCheckBox,
+        QListWidget,
+        QStyle,
+        QStyledItemDelegate,
+        QStyleOptionViewItem,
+    )
+
+    assert hasattr(QStyledItemDelegate, "paint")
+    assert hasattr(QStyledItemDelegate, "sizeHint")
+    option = QStyleOptionViewItem()
+    assert hasattr(option, "rect")
+    assert hasattr(option, "state")
+    assert hasattr(option, "font")
+    assert hasattr(Qt.TextElideMode, "ElideRight")
+    assert hasattr(Qt.ScrollBarPolicy, "ScrollBarAlwaysOff")
+    for flag in ("State_Selected", "State_MouseOver", "State_Enabled"):
+        assert hasattr(QStyle.StateFlag, flag)
+    for name in (
+        "setHorizontalScrollBarPolicy",
+        "horizontalScrollBarPolicy",
+    ):
+        assert hasattr(QAbstractScrollArea, name)
+    for name in ("setItemDelegate", "itemDelegate"):
+        assert hasattr(QListWidget, name)
+    for name in (
+        "paintEvent",
+        "isChecked",
+        "isEnabled",
+        "hasFocus",
+        "underMouse",
+        "setMinimumHeight",
+    ):
+        assert hasattr(QCheckBox, name)
+    assert hasattr(QFontMetrics, "elidedText")
+    for name in ("drawRoundedRect", "drawPath", "fillPath"):
+        assert hasattr(QPainter, name)
+    for name in ("addRoundedRect", "moveTo", "lineTo"):
+        assert hasattr(QPainterPath, name)
+    for name in ("setCapStyle", "setJoinStyle"):
+        assert hasattr(QPen, name)
+    assert hasattr(Qt.PenCapStyle, "RoundCap")
+    assert hasattr(Qt.PenJoinStyle, "RoundJoin")
 
 
 def test_presence_qt_names_exist_on_real_pyside6() -> None:

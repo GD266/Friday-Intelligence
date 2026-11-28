@@ -17,7 +17,7 @@ WIDGET_TEXTS = {
     "_output_label": ("QLabel", "Output will appear here..."),
     "_send_button": ("QPushButton", "Send"),
     "_stop_button": ("QPushButton", "Stop"),
-    "_speak_checkbox": ("QCheckBox", "Speak replies"),
+    "_speak_checkbox": ("ThemedCheckBox", "Speak replies"),
     "_stop_speaking_button": ("QPushButton", "Stop speaking"),
     "_voice_button": ("QPushButton", "Record voice"),
     "_voice_status_label": ("QLabel", "Voice: idle"),

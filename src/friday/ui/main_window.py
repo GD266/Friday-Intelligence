@@ -9,6 +9,7 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPoint,
+    QRectF,
     QSize,
     Qt,
     QTimer,
@@ -18,8 +19,12 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QKeyEvent,
     QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
     QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
@@ -44,6 +49,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -65,9 +73,15 @@ from friday.ui.icons import icon
 from friday.ui.memory_dialog import MemoryDialog
 from friday.ui.presence import PresenceOrb
 from friday.ui.theme import (
+    CHECK_INDICATOR_SIZE,
+    CHIP_HEIGHT,
+    CONVERSATION_ITEM_HEIGHT,
     FONT_BODY,
     FONT_CAPTION,
+    RADIUS_SMALL,
+    SELECTION_EDGE,
     SPACING_SM,
+    SPACING_XS,
     Tokens,
     apply_font,
     repolish,
@@ -117,6 +131,8 @@ SIDEBAR_MIN_WIDTH = 200
 READING_COLUMN_WIDTH = 820
 READING_COLUMN_MIN_MARGIN = 24
 INPUT_MAX_LINES = 6
+CONVERSATION_TITLE_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+CONVERSATION_TIME_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 
 
 def reading_column_margin(width: int) -> int:
@@ -185,6 +201,189 @@ def _relative_time(timestamp: str) -> str:
     if seconds < 7 * 86400:
         return f"{seconds // 86400}d ago"
     return then.astimezone().strftime("%b %d")
+
+
+class ConversationItemDelegate(QStyledItemDelegate):
+    """Two-line conversation row: elided title above its relative time."""
+
+    def __init__(self, tokens: Tokens, parent: QObject | None = None):
+        super().__init__(parent)
+        self._tokens = tokens
+
+    def sizeHint(  # noqa: N802 - Qt API
+        self, option: QStyleOptionViewItem, index
+    ) -> QSize:
+        width = option.rect.width()
+        parent = self.parent()
+        if width <= 0 and parent is not None:
+            width = parent.viewport().width()
+        return QSize(max(0, width), CONVERSATION_ITEM_HEIGHT)
+
+    def paint(  # noqa: N802 - Qt API
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index,
+    ) -> None:
+        tokens = self._tokens
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(option.rect)
+        selected = bool(
+            option.state & QStyle.StateFlag.State_Selected
+        )
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+
+        background = QPainterPath()
+        background.addRoundedRect(rect, RADIUS_SMALL, RADIUS_SMALL)
+        if selected:
+            painter.fillPath(background, QColor(tokens.accent_subtle))
+        elif hovered:
+            painter.fillPath(background, QColor(tokens.elevated))
+
+        if selected:
+            painter.save()
+            painter.setClipPath(background)
+            painter.fillRect(
+                QRectF(
+                    rect.left(),
+                    rect.top(),
+                    SELECTION_EDGE,
+                    rect.height(),
+                ),
+                QColor(tokens.accent),
+            )
+            painter.restore()
+
+        title = index.data(CONVERSATION_TITLE_ROLE) or ""
+        relative = index.data(CONVERSATION_TIME_ROLE) or ""
+        left = rect.left() + SPACING_SM
+        width = max(0, int(rect.width() - 2 * SPACING_SM))
+
+        title_font = QFont(option.font)
+        title_font.setPixelSize(FONT_BODY)
+        time_font = QFont(option.font)
+        time_font.setPixelSize(FONT_CAPTION)
+        title_metrics = QFontMetrics(title_font)
+        time_metrics = QFontMetrics(time_font)
+        title_height = title_metrics.height()
+        time_height = time_metrics.height()
+        title_top = rect.top() + SPACING_SM
+        time_top = title_top + title_height + SPACING_XS
+
+        title_color = QColor(
+            tokens.text
+            if selected or hovered
+            else tokens.text_secondary
+        )
+        if not enabled:
+            title_color = QColor(tokens.text_muted)
+        painter.setFont(title_font)
+        painter.setPen(title_color)
+        painter.drawText(
+            QRectF(left, title_top, width, title_height),
+            int(
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+            ),
+            title_metrics.elidedText(
+                str(title), Qt.TextElideMode.ElideRight, width
+            ),
+        )
+
+        painter.setFont(time_font)
+        painter.setPen(QColor(tokens.text_muted))
+        painter.drawText(
+            QRectF(left, time_top, width, time_height),
+            int(
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+            ),
+            time_metrics.elidedText(
+                str(relative), Qt.TextElideMode.ElideRight, width
+            ),
+        )
+        painter.restore()
+
+
+class ThemedCheckBox(QCheckBox):
+    """A checkbox with a token-painted indicator and visible check mark."""
+
+    def __init__(
+        self,
+        text: str,
+        tokens: Tokens,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(text, parent)
+        self._tokens = tokens
+        self.setMinimumHeight(CHECK_INDICATOR_SIZE)
+        self.setProperty("themedIndicator", True)
+        repolish(self)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().paintEvent(event)
+        tokens = self._tokens
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        size = CHECK_INDICATOR_SIZE
+        rect = QRectF(
+            self.rect().left(),
+            (self.height() - size) / 2,
+            size,
+            size,
+        )
+        enabled = self.isEnabled()
+        checked = self.isChecked()
+        accent = QColor(tokens.accent)
+        muted = QColor(tokens.text_muted)
+        border = muted if not enabled else QColor(tokens.border)
+        if enabled and self.underMouse() and not checked:
+            border = accent
+
+        if checked:
+            fill = muted if not enabled else accent
+            painter.setPen(QPen(fill, 1))
+            painter.setBrush(fill)
+        else:
+            painter.setPen(QPen(border, 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, RADIUS_SMALL, RADIUS_SMALL)
+
+        if checked:
+            pen = QPen(QColor(tokens.on_accent), 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            path = QPainterPath()
+            path.moveTo(
+                rect.left() + size * 0.24,
+                rect.top() + size * 0.52,
+            )
+            path.lineTo(
+                rect.left() + size * 0.43,
+                rect.top() + size * 0.71,
+            )
+            path.lineTo(
+                rect.left() + size * 0.78,
+                rect.top() + size * 0.30,
+            )
+            painter.drawPath(path)
+
+        if enabled and self.hasFocus():
+            ring = QRectF(
+                rect.left() - 2,
+                rect.top() - 2,
+                rect.width() + 4,
+                rect.height() + 4,
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(accent, 1))
+            painter.drawRoundedRect(
+                ring, RADIUS_SMALL + 2, RADIUS_SMALL + 2
+            )
+        painter.end()
 
 
 class ChatInput(QPlainTextEdit):
@@ -334,14 +533,20 @@ class MainWindow(QMainWindow):
         self._status_label = QLabel("Core: running | Idle")
         set_ui_role(self._status_label, "status")
         self._status_label.setProperty("chip", True)
+        self._status_label.setFixedHeight(CHIP_HEIGHT)
         repolish(self._status_label)
-        header_layout.addWidget(self._status_label)
+        header_layout.addWidget(
+            self._status_label, 0, Qt.AlignmentFlag.AlignVCenter
+        )
 
         self._facts_status_label = QLabel("Using 0 facts")
         set_ui_role(self._facts_status_label, "muted")
         self._facts_status_label.setProperty("chip", True)
+        self._facts_status_label.setFixedHeight(CHIP_HEIGHT)
         repolish(self._facts_status_label)
-        header_layout.addWidget(self._facts_status_label)
+        header_layout.addWidget(
+            self._facts_status_label, 0, Qt.AlignmentFlag.AlignVCenter
+        )
 
         self._model_label = QLabel()
         set_ui_role(self._model_label, "muted")
@@ -425,6 +630,14 @@ class MainWindow(QMainWindow):
         self._conversation_list = QListWidget()
         self._conversation_list.setMinimumWidth(200)
         self._conversation_list.setMaximumWidth(260)
+        self._conversation_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._conversation_list.setItemDelegate(
+            ConversationItemDelegate(
+                self._tokens, self._conversation_list
+            )
+        )
         set_ui_role(self._conversation_list, "conversationList")
         self._conversation_list.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
@@ -458,6 +671,7 @@ class MainWindow(QMainWindow):
             transcript_stylesheet(self._tokens)
         )
         document.setDefaultFont(apply_font())
+        document.setIndentWidth(SPACING_SM)
         self._transcript_resize_filter = _ResizeFilter(
             self._apply_reading_column, self
         )
@@ -525,7 +739,9 @@ class MainWindow(QMainWindow):
         button_row = QHBoxLayout()
         button_row.setSpacing(8)
 
-        self._speak_checkbox = QCheckBox("Speak replies")
+        self._speak_checkbox = ThemedCheckBox(
+            "Speak replies", self._tokens
+        )
         self._speak_checkbox.setChecked(self._core.speech_enabled)
         self._speak_checkbox.setToolTip(
             _speech_tooltip(self._core.speech_engine)
@@ -814,7 +1030,7 @@ class MainWindow(QMainWindow):
         background: str,
         top: int,
         bottom: int,
-        side: int = 12,
+        side: int = 0,
     ) -> None:
         """Paint a continuous token-coloured band over inserted blocks."""
         document = self._transcript.document()
@@ -1485,13 +1701,14 @@ class MainWindow(QMainWindow):
     ) -> None:
         self._conversation_list.clear()
         for conversation in conversations:
-            item = QListWidgetItem(
-                f"{conversation.title}   "
-                f"{_relative_time(conversation.updated_at)}"
-            )
+            title = conversation.title
+            relative = _relative_time(conversation.updated_at)
+            item = QListWidgetItem(f"{title}   {relative}")
             item.setData(
                 Qt.ItemDataRole.UserRole, conversation.id
             )
+            item.setData(CONVERSATION_TITLE_ROLE, title)
+            item.setData(CONVERSATION_TIME_ROLE, relative)
             item.setToolTip(conversation.title)
             self._conversation_list.addItem(item)
         self._select_conversation(self._current_conversation_id)
@@ -1531,13 +1748,16 @@ class MainWindow(QMainWindow):
         self._conversation_list.clear()
         for result in self._search_results:
             snippet = result.snippet or result.role
+            title = result.conversation_title
+            relative = _relative_time(result.created_at)
             item = QListWidgetItem(
-                f"{result.conversation_title}\n"
-                f"{snippet}   {_relative_time(result.created_at)}"
+                f"{title}\n{snippet}   {relative}"
             )
             item.setData(
                 Qt.ItemDataRole.UserRole, result.conversation_id
             )
+            item.setData(CONVERSATION_TITLE_ROLE, title)
+            item.setData(CONVERSATION_TIME_ROLE, relative)
             item.setToolTip(snippet)
             self._conversation_list.addItem(item)
         self._select_conversation(self._current_conversation_id)

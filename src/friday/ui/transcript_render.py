@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QTextEdit
 from friday.ui.theme import (
     FONT_BODY,
     FONT_CAPTION,
+    SPACING_SM,
     Tokens,
     apply_font,
 )
@@ -94,9 +95,10 @@ def split_segments(text: str) -> list[tuple]:
 def _prepare_markdown(text: str) -> str:
     """Turn markdown images into alt text and make raw HTML literal.
 
-    Angle brackets are escaped only where Qt would parse them as HTML.
-    Inline code spans and indented code blocks keep their text verbatim,
-    because Qt's markdown parser does not decode entities inside them.
+    Angle brackets are backslash-escaped only where Qt would parse them as
+    HTML.  A backslash keeps the bracket literal without breaking the
+    surrounding emphasis run.  Inline code spans and indented code blocks
+    keep their text verbatim, because escapes are literal inside them.
     """
     text = _IMAGE.sub(
         lambda match: match.group(1).strip() or "[image]", text
@@ -168,7 +170,12 @@ def _closing_run(text: str, start: int, length: int) -> int | None:
 
 
 def _escape_paragraph(lines: list[str]) -> list[str]:
-    """Escape ``<`` outside backtick spans within one paragraph."""
+    """Escape ``<`` outside backtick spans within one paragraph.
+
+    A backslash escape is used instead of ``&lt;``: Qt's markdown parser
+    decodes ``&lt;`` before inline emphasis is resolved, which truncated
+    bold runs at the escaped bracket.
+    """
     text = "\n".join(lines)
     out: list[str] = []
     index = 0
@@ -187,7 +194,7 @@ def _escape_paragraph(lines: list[str]) -> list[str]:
             out.append(text[index:end])
             index = end
             continue
-        out.append("&lt;" if char == "<" else char)
+        out.append("\\<" if char == "<" else char)
         index += 1
     return "".join(out).split("\n")
 
@@ -336,6 +343,7 @@ def markdown_document(text: str, tokens: Tokens) -> QTextDocument:
 
 def style_document(document: QTextDocument, tokens: Tokens) -> None:
     """Apply the transcript type ramp and token colours to a markdown doc."""
+    document.setIndentWidth(SPACING_SM)
     heading_sizes = {1: 16, 2: 15, 3: 14}
     body_color = QColor(tokens.text)
     inline_code_background = QColor(tokens.elevated)
@@ -422,8 +430,8 @@ def _code_char_format(tokens: Tokens) -> QTextCharFormat:
 def _code_block_format(tokens: Tokens, top: int, bottom: int) -> QTextBlockFormat:
     block_format = QTextBlockFormat()
     block_format.setBackground(QColor(tokens.elevated))
-    block_format.setLeftMargin(12)
-    block_format.setRightMargin(12)
+    block_format.setLeftMargin(0)
+    block_format.setRightMargin(0)
     block_format.setTopMargin(top)
     block_format.setBottomMargin(bottom)
     return block_format
@@ -672,7 +680,6 @@ class AssistantStream(QObject):
         self.last_render_ms = (time.perf_counter() - started) * 1000.0
         if following:
             def follow_bottom(attempt: int = 0) -> None:
-                self._edit.document().adjustSize()
                 bar.setValue(bar.maximum())
                 if attempt < 2:
                     QTimer.singleShot(
