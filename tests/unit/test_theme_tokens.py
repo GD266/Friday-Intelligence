@@ -103,6 +103,14 @@ def test_status_colours_meet_wcag_aa(tokens, role) -> None:
 
 
 @pytest.mark.parametrize("tokens", [DARK, LIGHT], ids=["dark", "light"])
+def test_subtle_bands_meet_wcag_aa(tokens) -> None:
+    assert _contrast(tokens.text, tokens.accent_subtle) >= 4.5
+    assert _contrast(tokens.text, tokens.danger_subtle) >= 4.5
+    assert _contrast(tokens.warning, tokens.accent_subtle) >= 4.5
+    assert _contrast(tokens.danger, tokens.danger_subtle) >= 4.5
+
+
+@pytest.mark.parametrize("tokens", [DARK, LIGHT], ids=["dark", "light"])
 def test_border_is_visible_against_surface(tokens) -> None:
     assert _contrast(tokens.border, tokens.surface) >= 1.3
 

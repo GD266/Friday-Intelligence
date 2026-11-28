@@ -1,8 +1,9 @@
 """Main window for FRIDAY 2.0."""
 
+import logging
 import sys
+import time
 from datetime import datetime, timezone
-from html import escape
 
 from PySide6.QtCore import (
     QEvent,
@@ -63,6 +64,8 @@ from friday.ui.confirm_dialog import ConfirmDialog
 from friday.ui.icons import icon
 from friday.ui.memory_dialog import MemoryDialog
 from friday.ui.theme import (
+    FONT_BODY,
+    FONT_CAPTION,
     SPACING_SM,
     Tokens,
     apply_font,
@@ -74,6 +77,10 @@ from friday.ui.theme import (
     transcript_stylesheet,
 )
 from friday.ui.tools_dialog import ToolsDialog
+from friday.ui.transcript_render import (
+    AssistantStream,
+    CopyAnchorFilter,
+)
 from friday.ui.voice_input import (
     VOICE_COMPLETED,
     VOICE_ERROR,
@@ -95,6 +102,8 @@ def _speech_tooltip(engine: str) -> str:
         return f"Spoken offline on this PC. {suffix}"
     return f"Reply text is sent to Microsoft to create the voice. {suffix}"
 
+
+logger = logging.getLogger(__name__)
 
 MIN_WINDOW_WIDTH = 900
 MIN_WINDOW_HEIGHT = 600
@@ -211,6 +220,8 @@ class MainWindow(QMainWindow):
         self._tools_dialog: ToolsDialog | None = None
         self._confirm_dialog: ConfirmDialog | None = None
         self._tool_lines: list[tuple[str, int]] = []
+        self._history_seed = 0
+        self._copy_previous = ""
         self._current_conversation_id = 0
         self._ui_bridge = QtUIBridge(
             self._core.signals.confirm_requested, self
@@ -428,6 +439,17 @@ class MainWindow(QMainWindow):
             self._apply_reading_column, self
         )
         self._transcript.installEventFilter(self._transcript_resize_filter)
+        self._stream = AssistantStream(
+            self._transcript, self._tokens, self
+        )
+        self._copy_filter = CopyAnchorFilter(
+            self._transcript, self._stream.registry, self._on_copy_code, self
+        )
+        self._transcript.viewport().installEventFilter(self._copy_filter)
+        self._copy_timer = QTimer(self)
+        self._copy_timer.setSingleShot(True)
+        self._copy_timer.setInterval(1500)
+        self._copy_timer.timeout.connect(self._restore_output_label)
 
         self._transcript_panel = QWidget()
         panel_layout = QGridLayout(self._transcript_panel)
@@ -718,10 +740,51 @@ class MainWindow(QMainWindow):
         self._transcript.ensureCursorVisible()
         self._update_empty_state()
 
-    def _body_format(self) -> QTextCharFormat:
+    def _body_format(self, size: int = FONT_BODY) -> QTextCharFormat:
         text_format = QTextCharFormat()
         text_format.setForeground(QColor(self._tokens.text))
+        font = QFont(self._transcript.font())
+        font.setPixelSize(size)
+        text_format.setFont(font)
         return text_format
+
+    def _prefix_format(
+        self, color: str, size: int = FONT_BODY
+    ) -> QTextCharFormat:
+        text_format = self._body_format(size)
+        text_format.setForeground(QColor(color))
+        font = QTextCharFormat(text_format).font()
+        font.setWeight(QFont.Weight.DemiBold)
+        text_format.setFont(font)
+        return text_format
+
+    def _band_blocks(
+        self,
+        start: int,
+        end: int,
+        background: str,
+        top: int,
+        bottom: int,
+        side: int = 12,
+    ) -> None:
+        """Paint a continuous token-coloured band over inserted blocks."""
+        document = self._transcript.document()
+        block = document.findBlock(start)
+        last = document.findBlock(max(start, end - 1))
+        first = True
+        while block.isValid():
+            block_format = QTextBlockFormat(block.blockFormat())
+            block_format.setBackground(QColor(background))
+            block_format.setLeftMargin(side)
+            block_format.setRightMargin(side)
+            block_format.setTopMargin(top if first else 2)
+            block_format.setBottomMargin(bottom if block == last else 2)
+            cursor = QTextCursor(block)
+            cursor.setBlockFormat(block_format)
+            if block == last:
+                break
+            block = block.next()
+            first = False
 
     def _error_color(self) -> QColor:
         return QColor(self._tokens.danger)
@@ -735,15 +798,23 @@ class MainWindow(QMainWindow):
     def _append_tool_started(self, name: str, args_summary: str) -> None:
         """Append a tool activity line and remember its cursor position."""
         if self._assistant_open:
+            self._stream.finish()
             self._assistant_open = False
             self._assistant_has_tokens = False
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        cursor.insertHtml('<span class="friday-tool">Tool: </span>')
+        start = cursor.position()
+        cursor.insertText(
+            "Tool: ",
+            self._prefix_format(self._tokens.warning),
+        )
         body = QTextCharFormat()
         body.setForeground(self._tool_color())
         cursor.insertText(f"{name}({args_summary})", body)
         position = cursor.position()
+        self._band_blocks(
+            start, position, self._tokens.accent_subtle, 6, 6
+        )
         self._commit(cursor)
         self._tool_lines.append((name, position))
 
@@ -762,6 +833,7 @@ class MainWindow(QMainWindow):
         if position is None:
             cursor = self._cursor_at_end()
             self._start_block(cursor)
+            start = cursor.position()
             status_format = QTextCharFormat()
             status_format.setForeground(
                 self._error_color()
@@ -774,6 +846,9 @@ class MainWindow(QMainWindow):
             )
             if summary:
                 cursor.insertText(f": {summary}", self._body_format())
+            self._band_blocks(
+                start, cursor.position(), self._tokens.accent_subtle, 6, 6
+            )
             self._commit(cursor)
             return
 
@@ -795,66 +870,78 @@ class MainWindow(QMainWindow):
     def _append_user(self, text: str) -> None:
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        cursor.insertHtml('<span class="friday-user">You: </span>')
+        start = cursor.position()
+        cursor.insertText(
+            "You: ", self._prefix_format(self._tokens.text_secondary)
+        )
         cursor.insertText(text, self._body_format())
+        self._band_blocks(
+            start, cursor.position(), self._tokens.elevated, 10, 10
+        )
         self._commit(cursor)
 
     def _begin_assistant(self) -> None:
-        cursor = self._cursor_at_end()
-        self._start_block(cursor)
-        cursor.insertHtml(
-            '<span class="friday-assistant">FRIDAY: </span>'
-        )
-        cursor.setCharFormat(self._body_format())
-        self._commit(cursor)
+        self._stream.begin()
         self._assistant_open = True
         self._assistant_has_tokens = False
 
     def _append_token(self, text: str) -> None:
         if not self._assistant_open:
             self._begin_assistant()
-        cursor = self._cursor_at_end()
-        cursor.insertText(text, self._body_format())
-        self._commit(cursor)
+        self._stream.append_token(text)
         self._assistant_has_tokens = True
 
     def _insert_marker(self, text: str, color: QColor) -> None:
-        cursor = self._cursor_at_end()
-        marker = QTextCharFormat()
-        marker.setForeground(color)
-        marker.setFontItalic(True)
-        cursor.insertText(text, marker)
-        self._commit(cursor)
+        self._stream.marker(text, color)
 
     def _append_error(self, kind: str, message: str) -> None:
         cursor = self._cursor_at_end()
         self._start_block(cursor)
+        start = cursor.position()
         error_color = self._error_color()
-        cursor.insertHtml(
-            '<span class="friday-error">'
-            f"Error [{escape(kind)}]: "
-            "</span>"
+        cursor.insertText(
+            f"Error [{kind}]: ",
+            self._prefix_format(self._tokens.danger),
         )
         body = QTextCharFormat()
         body.setForeground(error_color)
         cursor.insertText(message, body)
+        self._band_blocks(
+            start, cursor.position(), self._tokens.danger_subtle, 6, 6
+        )
         self._commit(cursor)
 
     def _append_notice(self, text: str, kind: str = "memory") -> None:
         """Append a memory/command confirmation line."""
         cursor = self._cursor_at_end()
         self._start_block(cursor)
-        css_class = (
-            "friday-speech" if kind == "speech" else "friday-memory"
+        color = (
+            self._tokens.success
+            if kind == "speech"
+            else self._tokens.text_secondary
         )
-        cursor.insertHtml(
-            f'<span class="{css_class}">Memory: </span>'
-        )
-        body = self._body_format()
+        prefix = self._prefix_format(color, FONT_CAPTION)
+        cursor.insertText("Memory: ", prefix)
+        body = self._body_format(FONT_CAPTION)
         if kind == "speech":
             body.setForeground(QColor(self._tokens.success))
+        else:
+            body.setForeground(QColor(self._tokens.text_muted))
         cursor.insertText(text, body)
         self._commit(cursor)
+
+    def _on_copy_code(self, code: str) -> None:
+        """Copy the raw fence contents on an explicit user click."""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(code)
+        self._copy_previous = self._output_label.text()
+        self._output_label.setText("Copied code")
+        self._copy_timer.start()
+
+    def _restore_output_label(self) -> None:
+        if self._output_label.text() == "Copied code":
+            self._output_label.setText(self._copy_previous)
 
     # ------------------------------------------------------------------
     # Streaming state
@@ -927,6 +1014,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_message_done(self, full_text: str) -> None:
+        self._stream.finish(full_text)
         self._assistant_open = False
         self._set_streaming(False)
         self._output_label.setText(
@@ -1301,6 +1389,7 @@ class MainWindow(QMainWindow):
             self._current_conversation_id = 0
             self._assistant_open = False
             self._assistant_has_tokens = False
+            self._stream.reset()
             self._transcript.clear()
             self._set_streaming(False)
             self._update_empty_state()
@@ -1450,6 +1539,8 @@ class MainWindow(QMainWindow):
                 return
 
     def _render_messages(self, messages: list[StoredMessage]) -> None:
+        started = time.perf_counter()
+        self._stream.reset()
         self._transcript.clear()
         self._assistant_open = False
         self._assistant_has_tokens = False
@@ -1462,12 +1553,19 @@ class MainWindow(QMainWindow):
                     self._append_token(message.content)
                 self._assistant_open = False
                 self._assistant_has_tokens = False
+                self._stream.finish(message.content)
                 if message.status == STATUS_INCOMPLETE:
                     self._insert_marker(
                         " (incomplete)", self._error_color()
                     )
         self._set_streaming(False)
         self._update_empty_state()
+        elapsed = (time.perf_counter() - started) * 1000.0
+        logger.info(
+            "Rendered conversation: %d messages in %.1f ms",
+            len(messages),
+            elapsed,
+        )
 
     # ------------------------------------------------------------------
     # Core status / ping slots

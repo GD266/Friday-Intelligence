@@ -41,6 +41,7 @@ SOURCES = (
     UI_DIR / "audio_player.py",
     UI_DIR / "theme.py",
     UI_DIR / "icons.py",
+    UI_DIR / "transcript_render.py",
 )
 
 
@@ -215,3 +216,52 @@ def test_qtextdocument_has_a_default_stylesheet() -> None:
     from PySide6.QtGui import QTextDocument
 
     assert hasattr(QTextDocument, "setDefaultStyleSheet")
+
+
+def test_transcript_render_qt_names_exist() -> None:
+    """The markdown/code renderer uses only real PySide6 APIs."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import (
+        QTextBlockFormat,
+        QTextCharFormat,
+        QTextCursor,
+        QTextDocument,
+        QTextDocumentFragment,
+    )
+
+    assert hasattr(QTextDocument, "setMarkdown")
+    assert hasattr(QTextDocument, "loadResource")
+    assert QTextDocumentFragment is not None
+    assert hasattr(QTextCursor, "insertFragment")
+    assert hasattr(QTextCursor, "insertBlock")
+    assert hasattr(QTextCursor, "setBlockFormat")
+    assert hasattr(QTextCursor, "setCharFormat")
+    assert hasattr(QTextEdit, "anchorAt")
+    assert hasattr(QTextBlockFormat, "setBackground")
+    assert hasattr(QTextBlockFormat, "setLeftMargin")
+    assert hasattr(QTextBlockFormat, "setHeadingLevel")
+    assert hasattr(QTextCharFormat, "setAnchor")
+    assert hasattr(QTextCharFormat, "setFont")
+    assert hasattr(QTextCharFormat, "setBackground")
+    assert hasattr(QTimer, "setSingleShot")
+    assert hasattr(QTimer, "setInterval")
+
+
+def test_guarded_document_overrides_load_resource(
+    qt_app: QApplication,
+) -> None:
+    """Python subclasses can override QTextDocument.loadResource."""
+    from PySide6.QtGui import QTextDocument
+
+    from friday.ui.transcript_render import GuardedDocument
+
+    document = GuardedDocument()
+    try:
+        result = document.loadResource(
+            QTextDocument.ResourceType.ImageResource,
+            "file:///C:/Windows/win.ini",
+        )
+        assert result is None
+        assert document.resource_loads == 1
+    finally:
+        document.deleteLater()

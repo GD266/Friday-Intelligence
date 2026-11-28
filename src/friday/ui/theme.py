@@ -37,6 +37,7 @@ class Tokens:
     accent_subtle: str
     on_accent: str
     danger: str
+    danger_subtle: str
     warning: str
     success: str
 
@@ -57,6 +58,7 @@ DARK = Tokens(
     accent_subtle="#1C2A40",
     on_accent="#08111F",
     danger="#FF6B6B",
+    danger_subtle="#3A1E23",
     warning="#F5B14C",
     success="#4ADE80",
 )
@@ -74,9 +76,10 @@ LIGHT = Tokens(
     accent="#1F6FEB",
     accent_hover="#3B82F6",
     accent_pressed="#1858C4",
-    accent_subtle="#E3EEFF",
+    accent_subtle="#F2F7FF",
     on_accent="#FFFFFF",
     danger="#C62828",
+    danger_subtle="#FDECEC",
     warning="#9A6700",
     success="#1A7F37",
 )
