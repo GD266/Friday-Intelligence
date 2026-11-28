@@ -63,6 +63,7 @@ from friday.ui.audio_recorder import AudioRecorder
 from friday.ui.confirm_dialog import ConfirmDialog
 from friday.ui.icons import icon
 from friday.ui.memory_dialog import MemoryDialog
+from friday.ui.presence import PresenceOrb
 from friday.ui.theme import (
     FONT_BODY,
     FONT_CAPTION,
@@ -209,6 +210,13 @@ class MainWindow(QMainWindow):
         self._core = core_service
         self._tokens: Tokens = tokens_for_app(QApplication.instance())
         self._streaming = False
+        self._presence_streaming = False
+        self._presence_speaking = False
+        self._presence_core_failed = False
+        self._presence_speech_error = False
+        self._presence_chat_error = False
+        self._presence_send_attempted = False
+        self._presence_send_was_command = False
         self._assistant_open = False
         self._assistant_has_tokens = False
         self._conversations: dict[int, Conversation] = {}
@@ -219,7 +227,7 @@ class MainWindow(QMainWindow):
         self._memory_dialog: MemoryDialog | None = None
         self._tools_dialog: ToolsDialog | None = None
         self._confirm_dialog: ConfirmDialog | None = None
-        self._tool_lines: list[tuple[str, int]] = []
+        self._tool_lines: list[tuple[str, QTextCursor]] = []
         self._history_seed = 0
         self._copy_previous = ""
         self._current_conversation_id = 0
@@ -252,6 +260,12 @@ class MainWindow(QMainWindow):
         self._voice_input.progress.connect(self._on_voice_progress)
         self._voice_input.notice.connect(self._on_voice_notice)
         self._voice_input.level_changed.connect(self._on_voice_level)
+        self._voice_input.state_changed.connect(
+            self._on_presence_voice_state_changed
+        )
+        self._voice_input.level_changed.connect(
+            self._on_presence_voice_level
+        )
         self._on_voice_state_changed(VOICE_IDLE)
         self._connect_signals()
 
@@ -265,6 +279,9 @@ class MainWindow(QMainWindow):
             getattr(provider_settings, "model", "") or ""
         )
         ui_settings = getattr(settings, "ui", None)
+        animations_enabled = bool(
+            getattr(ui_settings, "animations", True)
+        )
         configured_width = getattr(
             ui_settings, "window_width", DEFAULT_WINDOW_WIDTH
         )
@@ -303,6 +320,12 @@ class MainWindow(QMainWindow):
         self._sidebar_toggle_button.setIconSize(QSize(16, 16))
         self._sidebar_toggle_button.clicked.connect(self._toggle_sidebar)
         header_layout.addWidget(self._sidebar_toggle_button)
+
+        self._presence_orb = PresenceOrb(
+            self._tokens,
+            animations=animations_enabled,
+        )
+        header_layout.addWidget(self._presence_orb)
 
         self._wordmark_label = QLabel("FRIDAY")
         set_ui_role(self._wordmark_label, "wordmark")
@@ -490,7 +513,9 @@ class MainWindow(QMainWindow):
         self._input.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
+        self._input.submit.connect(self._on_presence_send_attempted)
         self._input.submit.connect(self._on_send_clicked)
+        self._input.submit.connect(self._on_presence_send_clicked)
         self._input.textChanged.connect(self._apply_input_height)
         composer_layout.addWidget(self._input)
 
@@ -549,7 +574,9 @@ class MainWindow(QMainWindow):
         self._decorate_button(
             self._send_button, "primary", "send", self._tokens.on_accent
         )
+        self._send_button.clicked.connect(self._on_presence_send_attempted)
         self._send_button.clicked.connect(self._on_send_clicked)
+        self._send_button.clicked.connect(self._on_presence_send_clicked)
         button_row.addWidget(self._send_button)
         composer_layout.addLayout(button_row)
         layout.addWidget(self._composer)
@@ -675,13 +702,26 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         """Connect core service signals to UI slots."""
         self._core.signals.started.connect(self._on_core_started)
+        self._core.signals.started.connect(self._on_presence_core_started)
         self._core.signals.stopped.connect(self._on_core_stopped)
+        self._core.signals.stopped.connect(self._on_presence_core_stopped)
         self._core.signals.pong_received.connect(self._on_pong_received)
         self._core.signals.error_occurred.connect(self._on_error)
+        self._core.signals.error_occurred.connect(
+            self._on_presence_core_failed
+        )
         self._core.signals.token.connect(self._on_token)
+        self._core.signals.token.connect(self._on_presence_stream_started)
         self._core.signals.message_done.connect(self._on_message_done)
+        self._core.signals.message_done.connect(
+            self._on_presence_stream_finished
+        )
         self._core.signals.chat_error.connect(self._on_chat_error)
+        self._core.signals.chat_error.connect(self._on_presence_chat_error)
         self._core.signals.chat_cancelled.connect(self._on_chat_cancelled)
+        self._core.signals.chat_cancelled.connect(
+            self._on_presence_stream_cancelled
+        )
         self._core.signals.conversations_loaded.connect(
             self._on_conversations_loaded
         )
@@ -706,8 +746,17 @@ class MainWindow(QMainWindow):
         )
         # Speech signals
         self._core.signals.speech_started.connect(self._on_speech_started)
+        self._core.signals.speech_started.connect(
+            self._on_presence_speech_started
+        )
         self._core.signals.speech_finished.connect(self._on_speech_finished)
+        self._core.signals.speech_finished.connect(
+            self._on_presence_speech_finished
+        )
         self._core.signals.speech_error.connect(self._on_speech_error)
+        self._core.signals.speech_error.connect(
+            self._on_presence_speech_error
+        )
         self._core.signals.speech_notice.connect(self._on_speech_notice)
 
     # ------------------------------------------------------------------
@@ -816,7 +865,9 @@ class MainWindow(QMainWindow):
             start, position, self._tokens.accent_subtle, 6, 6
         )
         self._commit(cursor)
-        self._tool_lines.append((name, position))
+        # A cursor tracks its block through later edits above it, unlike a
+        # raw character offset which would go stale.
+        self._tool_lines.append((name, QTextCursor(cursor)))
 
     def _finish_tool_line(
         self, name: str, status: str, summary: str
@@ -824,13 +875,13 @@ class MainWindow(QMainWindow):
         """Insert the real status after the matching tool activity line."""
         position = None
         for index in range(len(self._tool_lines) - 1, -1, -1):
-            line_name, line_position = self._tool_lines[index]
+            line_name, line_cursor = self._tool_lines[index]
             if line_name == name:
-                position = line_position
+                position = QTextCursor(line_cursor)
                 self._tool_lines.pop(index)
                 break
 
-        if position is None:
+        if position is None or position.isNull():
             cursor = self._cursor_at_end()
             self._start_block(cursor)
             start = cursor.position()
@@ -852,8 +903,7 @@ class MainWindow(QMainWindow):
             self._commit(cursor)
             return
 
-        cursor = QTextCursor(self._transcript.document())
-        cursor.setPosition(position)
+        cursor = position
         cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
         status_format = QTextCharFormat()
         status_format.setForeground(
@@ -1151,6 +1201,137 @@ class MainWindow(QMainWindow):
         """Speech notice (e.g., privacy skip)."""
         self._append_notice(message, kind="speech")
         self._output_label.setText(message)
+
+    # ------------------------------------------------------------------
+    # Presence slots (read-only views of existing state)
+    # ------------------------------------------------------------------
+    @Slot()
+    def _update_presence(self) -> None:
+        """Push existing voice, stream, speech, and core state to the orb."""
+        voice_state = self._voice_input.state
+        streaming = self._streaming or self._presence_streaming
+        core_ok = not (
+            self._presence_core_failed
+            or self._presence_speech_error
+            or self._presence_chat_error
+        )
+        self._presence_orb.set_inputs(
+            voice_state,
+            streaming,
+            self._presence_speaking,
+            core_ok,
+        )
+
+    @Slot(str)
+    def _on_presence_voice_state_changed(self, state: str) -> None:
+        """Refresh presence after the voice controller changes state."""
+        self._update_presence()
+
+    @Slot(float)
+    def _on_presence_voice_level(self, level: float) -> None:
+        """Forward the existing microphone level to the orb only."""
+        self._presence_orb.set_mic_level(level)
+
+    @Slot()
+    def _on_presence_send_attempted(self) -> None:
+        """Snapshot a send attempt before the existing send handler runs."""
+        text = self._input.toPlainText().strip()
+        self._presence_send_attempted = bool(text)
+        self._presence_send_was_command = (
+            parse_command(text) is not None if text else False
+        )
+
+    @Slot()
+    def _on_presence_send_clicked(self) -> None:
+        """Refresh presence after the existing send handler runs."""
+        attempted = self._presence_send_attempted
+        was_command = self._presence_send_was_command
+        self._presence_send_attempted = False
+        self._presence_send_was_command = False
+
+        if attempted:
+            self._presence_chat_error = False
+            synchronous_failure = (
+                not was_command
+                and not self._streaming
+                and not self._assistant_open
+            ) or (
+                was_command
+                and not self._core.is_running
+            )
+            if synchronous_failure:
+                self._presence_chat_error = True
+        self._update_presence()
+
+    @Slot(str)
+    def _on_presence_stream_started(self, text: str) -> None:
+        """Treat the first existing stream token as visible thinking."""
+        self._presence_streaming = True
+        self._presence_chat_error = False
+        self._presence_speech_error = False
+        self._update_presence()
+
+    @Slot(str)
+    def _on_presence_stream_finished(self, text: str) -> None:
+        """Clear presence after the existing stream finishes."""
+        self._presence_streaming = False
+        self._update_presence()
+
+    @Slot()
+    def _on_presence_stream_cancelled(self) -> None:
+        """Clear presence after the existing stream is cancelled."""
+        self._presence_streaming = False
+        self._update_presence()
+
+    @Slot(str, str)
+    def _on_presence_chat_error(self, kind: str, message: str) -> None:
+        """Show the existing chat failure without changing core behaviour."""
+        self._presence_streaming = False
+        self._presence_chat_error = True
+        self._update_presence()
+
+    @Slot()
+    def _on_presence_core_started(self) -> None:
+        """Clear a previous core failure when the core starts."""
+        self._presence_core_failed = False
+        self._presence_chat_error = False
+        self._presence_speech_error = False
+        self._update_presence()
+
+    @Slot()
+    def _on_presence_core_stopped(self) -> None:
+        """Clear transient activity when the existing core stops."""
+        self._presence_streaming = False
+        self._presence_speaking = False
+        self._presence_chat_error = False
+        self._presence_speech_error = False
+        self._update_presence()
+
+    @Slot(str)
+    def _on_presence_core_failed(self, error: str) -> None:
+        """Show the existing core failure signal."""
+        self._presence_core_failed = True
+        self._update_presence()
+
+    @Slot()
+    def _on_presence_speech_started(self) -> None:
+        """Show speech while the existing playback signal is active."""
+        self._presence_speaking = True
+        self._presence_speech_error = False
+        self._update_presence()
+
+    @Slot()
+    def _on_presence_speech_finished(self) -> None:
+        """Clear speech after the existing playback finishes."""
+        self._presence_speaking = False
+        self._update_presence()
+
+    @Slot(str, str)
+    def _on_presence_speech_error(self, kind: str, message: str) -> None:
+        """Show the existing speech failure."""
+        self._presence_speaking = False
+        self._presence_speech_error = True
+        self._update_presence()
 
     # ------------------------------------------------------------------
     # Voice-input slots

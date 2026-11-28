@@ -710,3 +710,151 @@ def test_theme_tokens_include_subtle_bands() -> None:
     assert QColor(LIGHT.danger_subtle).isValid()
     assert QColor(DARK.accent_subtle).isValid()
     assert QColor(LIGHT.accent_subtle).isValid()
+
+
+def test_angle_brackets_outside_and_inside_code_spans(
+    qt_app: QApplication,
+) -> None:
+    outside = markdown_document("Use List<int> here", DARK)
+    assert outside.toPlainText() == "Use List<int> here"
+
+    inside = markdown_document(
+        "Call `List<int>.Add(item)` and `Span<int>`", DARK
+    )
+    assert inside.toPlainText() == "Call List<int>.Add(item) and Span<int>"
+    assert "&lt;" not in inside.toPlainText()
+
+    multi = markdown_document("``a<b``", DARK)
+    assert multi.toPlainText() == "a<b"
+    assert "&lt;" not in multi.toPlainText()
+
+
+def test_indented_code_block_keeps_angle_brackets(
+    qt_app: QApplication,
+) -> None:
+    document = markdown_document(
+        "    <html>\n    </html>", DARK
+    )
+    plain = document.toPlainText()
+    assert "<html>" in plain
+    assert "</html>" in plain
+    assert "&lt;" not in plain
+
+
+def test_list_items_keep_code_span_angle_brackets(
+    qt_app: QApplication,
+) -> None:
+    document = markdown_document(
+        "- `Span<int>` item\n- plain item", DARK
+    )
+    plain = document.toPlainText()
+    assert "Span<int> item" in plain
+    assert "&lt;" not in plain
+    items = list(_blocks_with_text(document, {"Span<int> item", "plain item"}))
+    assert len(items) == 2
+    assert all(block.textList() is not None for block in items)
+
+
+@pytest.mark.parametrize("marker", ["-", "*"], ids=["dash", "star"])
+def test_bullets_become_real_list_items(
+    qt_app: QApplication, marker: str
+) -> None:
+    document = markdown_document(f"{marker} a\n{marker} b", DARK)
+    items = list(_blocks_with_text(document, {"a", "b"}))
+    assert len(items) == 2
+    assert all(block.textList() is not None for block in items)
+    plain = document.toPlainText()
+    assert plain == "a\nb"
+    assert f"{marker} " not in plain
+
+
+def test_ampersand_entity_only_decodes_outside_code(
+    qt_app: QApplication,
+) -> None:
+    inside = markdown_document("`a &amp; b`", DARK)
+    assert inside.toPlainText() == "a &amp; b"
+    outside = markdown_document("a &amp; b", DARK)
+    assert outside.toPlainText() == "a & b"
+
+
+def test_unclosed_backtick_is_safe_and_literal(
+    qt_app: QApplication,
+) -> None:
+    document = markdown_document("`unclosed <int>", DARK)
+    plain = document.toPlainText()
+    assert plain == "`unclosed <int>"
+    assert "&lt;" not in plain
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "`<script>alert(1)</script>`",
+        "`<img src=\"file:///C:/x.png\">`",
+        '`<a href="http://x" onclick="evil()">z</a>`',
+    ],
+    ids=["script", "image", "anchor"],
+)
+def test_hostile_markup_inside_inline_code_is_literal(
+    qt_app: QApplication, sample: str
+) -> None:
+    document = markdown_document(sample, DARK)
+    plain = document.toPlainText()
+    assert "<" in plain
+    assert "&lt;" not in plain
+    assert _anchors(document) == []
+    assert _images(document) == []
+    html = document.toHtml()
+    assert "<script" not in html
+    assert "<img" not in html
+
+
+def test_streaming_mid_code_span_has_no_entities(
+    qt_app: QApplication,
+) -> None:
+    window = _window()
+    try:
+        timer = _fake_stream(window)
+        window._begin_assistant()
+        window._append_token("Use `List<int>")
+        timer.fire()
+        window._on_message_done("Use `List<int>` and `Span<int>`")
+        plain = window._transcript.toPlainText()
+        assert plain == "FRIDAY: Use List<int> and Span<int>"
+        assert "&lt;" not in plain
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_tool_line_anchor_survives_assistant_rerender(
+    qt_app: QApplication,
+) -> None:
+    window = _window()
+    try:
+        window._begin_assistant()
+        window._append_token("hello")
+        window._append_tool_started("run", "arg")
+
+        stream = window._stream
+        stream._open = True
+        stream._text = "a much longer assistant reply than before"
+        stream._dirty = True
+        stream._flush()
+        stream._open = False
+
+        window._finish_tool_line("run", "ok", "summary")
+
+        texts = _document_texts(window._transcript.document())
+        tool_lines = [text for text in texts if text.startswith("Tool: ")]
+        assert tool_lines == ["Tool: run(arg) -> ok: summary"]
+        assistant_lines = [
+            text for text in texts if text.startswith("FRIDAY: ")
+        ]
+        assert assistant_lines == [
+            "FRIDAY: a much longer assistant reply than before"
+        ]
+        assert " -> ok" not in assistant_lines[0]
+    finally:
+        window.close()
+        window.deleteLater()

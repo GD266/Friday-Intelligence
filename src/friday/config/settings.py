@@ -72,6 +72,7 @@ class UISettings(BaseModel):
     window_width: int = 1100
     window_height: int = 720
     theme: str = "system"
+    animations: bool = True
 
     @field_validator("theme")
     @classmethod
@@ -288,6 +289,7 @@ paint = "mspaint.exe"
 window_width = 1100
 window_height = 720
 theme = "system"
+animations = true
 
 [voice]
 speak_replies = false
@@ -424,6 +426,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "FRIDAY_UI__WINDOW_WIDTH": ("ui", "window_width"),
         "FRIDAY_UI__WINDOW_HEIGHT": ("ui", "window_height"),
         "FRIDAY_UI__THEME": ("ui", "theme"),
+        "FRIDAY_UI__ANIMATIONS": ("ui", "animations"),
         "FRIDAY_VOICE__SPEAK_REPLIES": ("voice", "speak_replies"),
         "FRIDAY_VOICE__ENGINE": ("voice", "engine"),
         "FRIDAY_VOICE__VOICE_NAME": ("voice", "voice_name"),
@@ -454,7 +457,22 @@ def _apply_env_overrides(data: dict) -> dict:
         value = os.environ.get(env_var)
         if value is not None:
             # Convert value to appropriate type
-            if key in ("debug", "enabled", "speak_replies", "vad_filter"):
+            if key == "animations":
+                normalized = value.strip().lower()
+                if normalized in ("true", "1", "yes", "on"):
+                    value = True
+                elif normalized in ("false", "0", "no", "off"):
+                    value = False
+                else:
+                    raise ValueError(
+                        "FRIDAY_UI__ANIMATIONS must be true or false"
+                    )
+            elif key in (
+                "debug",
+                "enabled",
+                "speak_replies",
+                "vad_filter",
+            ):
                 value = value.lower() in ("true", "1", "yes")
             elif key in (
                 "ping_timeout",

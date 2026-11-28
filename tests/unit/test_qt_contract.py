@@ -16,8 +16,25 @@ import importlib
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QIODevice, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import (
+    QEvent,
+    QIODevice,
+    QObject,
+    QPointF,
+    QRectF,
+    QTimer,
+    Qt,
+)
+from PySide6.QtGui import (
+    QColor,
+    QConicalGradient,
+    QGuiApplication,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QRadialGradient,
+    QShortcut,
+)
 from PySide6.QtMultimedia import (
     QAudio,
     QAudioDevice,
@@ -41,6 +58,7 @@ SOURCES = (
     UI_DIR / "audio_player.py",
     UI_DIR / "theme.py",
     UI_DIR / "icons.py",
+    UI_DIR / "presence.py",
     UI_DIR / "transcript_render.py",
 )
 
@@ -196,6 +214,52 @@ def test_layout_qt_names_exist_on_real_classes() -> None:
     assert hasattr(QWidget, "installEventFilter")
     assert hasattr(QWidget, "removeEventFilter")
     for event_name in ("FocusIn", "FocusOut", "Paint", "Resize"):
+        assert hasattr(QEvent.Type, event_name)
+
+
+def test_presence_qt_names_exist_on_real_pyside6() -> None:
+    """Every Qt API used by the presence orb exists in real PySide6."""
+    for qt_class in (
+        QObject,
+        QPointF,
+        QRectF,
+        QTimer,
+        QColor,
+        QConicalGradient,
+        QGuiApplication,
+        QPainter,
+        QPen,
+        QRadialGradient,
+    ):
+        assert qt_class is not None
+
+    assert hasattr(QTimer, "setTimerType")
+    assert hasattr(QTimer, "setInterval")
+    assert hasattr(QTimer, "start")
+    assert hasattr(QTimer, "stop")
+    assert hasattr(QTimer, "isActive")
+    assert hasattr(QTimer, "timeout")
+    assert hasattr(QWidget, "isVisible")
+    assert hasattr(QWidget, "windowState")
+    assert hasattr(QWidget, "window")
+    assert hasattr(QWidget, "installEventFilter")
+    assert hasattr(QWidget, "removeEventFilter")
+    assert hasattr(QWidget, "setFixedSize")
+    assert hasattr(QWidget, "setAttribute")
+    assert hasattr(QWidget, "setAccessibleName")
+    assert hasattr(QWidget, "setToolTip")
+    assert hasattr(QGuiApplication, "applicationState")
+    assert hasattr(QGuiApplication, "applicationStateChanged")
+    assert hasattr(QPainter, "setRenderHint")
+    assert hasattr(QPainter, "setPen")
+    assert hasattr(QPainter, "setBrush")
+    assert hasattr(QPainter, "drawEllipse")
+    assert hasattr(QPainter, "drawArc")
+    assert hasattr(QPainter, "end")
+    assert hasattr(QColor, "setAlpha")
+    assert hasattr(QConicalGradient, "setColorAt")
+    assert hasattr(QRadialGradient, "setColorAt")
+    for event_name in ("Hide", "Show", "WindowStateChange", "Close"):
         assert hasattr(QEvent.Type, event_name)
 
 

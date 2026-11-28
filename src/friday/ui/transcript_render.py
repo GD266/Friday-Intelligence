@@ -44,6 +44,7 @@ HEADING_PROPERTY = int(QTextFormat.Property.UserProperty)
 
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
 
 
 def split_segments(text: str) -> list[tuple]:
@@ -91,11 +92,127 @@ def split_segments(text: str) -> list[tuple]:
 
 
 def _prepare_markdown(text: str) -> str:
-    """Turn markdown images into alt text and make raw HTML literal."""
+    """Turn markdown images into alt text and make raw HTML literal.
+
+    Angle brackets are escaped only where Qt would parse them as HTML.
+    Inline code spans and indented code blocks keep their text verbatim,
+    because Qt's markdown parser does not decode entities inside them.
+    """
     text = _IMAGE.sub(
         lambda match: match.group(1).strip() or "[image]", text
     )
-    return text.replace("<", "&lt;")
+    return _escape_outside_code(text)
+
+
+def _indent_width(line: str) -> int:
+    width = 0
+    for char in line:
+        if char == " ":
+            width += 1
+        elif char == "\t":
+            width += 4
+        else:
+            break
+    return width
+
+
+def _indented_code_lines(lines: list[str]) -> list[bool]:
+    """Mark lines that Qt renders as indented code blocks."""
+    flags = [False] * len(lines)
+    in_code = False
+    in_list = False
+    previous_blank = True
+
+    for index, line in enumerate(lines):
+        if not line.strip():
+            previous_blank = True
+            continue
+
+        indented = _indent_width(line) >= 4
+        if in_code:
+            if indented:
+                flags[index] = True
+                previous_blank = False
+                continue
+            in_code = False
+
+        if indented and previous_blank and not in_list:
+            in_code = True
+            flags[index] = True
+            previous_blank = False
+            continue
+
+        previous_blank = False
+        if _LIST_ITEM.match(line):
+            in_list = True
+        elif _indent_width(line) == 0:
+            in_list = False
+
+    return flags
+
+
+def _closing_run(text: str, start: int, length: int) -> int | None:
+    """Find a backtick run of exactly ``length`` at or after ``start``."""
+    index = start
+    while index < len(text):
+        if text[index] != "`":
+            index += 1
+            continue
+        end = index
+        while end < len(text) and text[end] == "`":
+            end += 1
+        if end - index == length:
+            return index
+        index = end
+    return None
+
+
+def _escape_paragraph(lines: list[str]) -> list[str]:
+    """Escape ``<`` outside backtick spans within one paragraph."""
+    text = "\n".join(lines)
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "`":
+            end = index
+            while end < len(text) and text[end] == "`":
+                end += 1
+            length = end - index
+            closing = _closing_run(text, end, length)
+            if closing is not None:
+                out.append(text[index:closing + length])
+                index = closing + length
+                continue
+            out.append(text[index:end])
+            index = end
+            continue
+        out.append("&lt;" if char == "<" else char)
+        index += 1
+    return "".join(out).split("\n")
+
+
+def _escape_outside_code(text: str) -> str:
+    """Escape raw HTML outside code spans and indented code blocks."""
+    lines = text.split("\n")
+    code_lines = _indented_code_lines(lines)
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        if code_lines[index] or not lines[index].strip():
+            out.append(lines[index])
+            index += 1
+            continue
+        end = index
+        while (
+            end < len(lines)
+            and not code_lines[end]
+            and lines[end].strip()
+        ):
+            end += 1
+        out.extend(_escape_paragraph(lines[index:end]))
+        index = end
+    return "\n".join(out)
 
 
 def escape_raw_html(text: str) -> str:
