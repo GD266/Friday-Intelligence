@@ -343,7 +343,10 @@ def test_empty_state_is_visible_on_a_fresh_window(
     window = _shown(_window(), 1100, 720)
     try:
         assert window._empty_state.isVisible() is True
-        assert "Hi, I'm FRIDAY" in window._empty_state.text()
+        assert window._hero_greeting.text() != ""
+        assert window._hero_hint.text() == (
+            "Type below, or press Record voice to dictate."
+        )
     finally:
         _close(window)
 

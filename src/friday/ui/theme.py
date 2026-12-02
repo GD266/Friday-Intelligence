@@ -258,6 +258,15 @@ def build_stylesheet(tokens: Tokens) -> str:
         color: {t.text_muted};
         font-size: {FONT_BODY}px;
     }}
+    QLabel[uiRole="heroTitle"] {{
+        color: {t.text};
+        font-size: {FONT_TITLE}px;
+        font-weight: 600;
+    }}
+    QLabel[uiRole="heroHint"] {{
+        color: {t.text_secondary};
+        font-size: {FONT_SECONDARY}px;
+    }}
     QFrame[uiRole="header"] {{
         background-color: {t.window};
         border: none;

@@ -73,6 +73,21 @@ class UISettings(BaseModel):
     window_height: int = 720
     theme: str = "system"
     animations: bool = True
+    display_name: str = ""
+
+    @field_validator("display_name")
+    @classmethod
+    def _validate_display_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) > 40:
+            raise ValueError(
+                "display_name must be at most 40 characters"
+            )
+        if any(ord(character) < 32 or ord(character) == 127 for character in cleaned):
+            raise ValueError(
+                "display_name must not contain control characters"
+            )
+        return cleaned
 
     @field_validator("theme")
     @classmethod
@@ -290,6 +305,7 @@ window_width = 1100
 window_height = 720
 theme = "system"
 animations = true
+display_name = ""
 
 [voice]
 speak_replies = false
@@ -427,6 +443,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "FRIDAY_UI__WINDOW_HEIGHT": ("ui", "window_height"),
         "FRIDAY_UI__THEME": ("ui", "theme"),
         "FRIDAY_UI__ANIMATIONS": ("ui", "animations"),
+        "FRIDAY_UI__DISPLAY_NAME": ("ui", "display_name"),
         "FRIDAY_VOICE__SPEAK_REPLIES": ("voice", "speak_replies"),
         "FRIDAY_VOICE__ENGINE": ("voice", "engine"),
         "FRIDAY_VOICE__VOICE_NAME": ("voice", "voice_name"),

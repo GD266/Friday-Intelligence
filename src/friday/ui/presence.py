@@ -57,6 +57,9 @@ PRESENCE_LABELS = {
 }
 
 ORB_SIZE = 28
+LARGE_ORB_SIZE = 64
+IDLE_BREATH_PERIOD_MS = 4000
+RING_ROTATION_PERIOD_MS = 30000
 TIMER_INTERVAL_MS = 33
 THINKING_PERIOD_MS = 2400
 SPEAKING_PERIOD_MS = 1500
@@ -149,6 +152,8 @@ class PresenceOrb(QWidget):
         tokens: Tokens | None = None,
         parent: QWidget | None = None,
         *,
+        diameter: int = ORB_SIZE,
+        idle_breathing: bool = False,
         animations: bool = True,
         timer_factory: Callable[[QObject], QTimer] | None = None,
         application_state_provider: Callable[[], Qt.ApplicationState]
@@ -157,6 +162,8 @@ class PresenceOrb(QWidget):
         super().__init__(parent)
         self._tokens = tokens if tokens is not None else tokens_for_app()
         self._animations = bool(animations)
+        self._diameter = max(ORB_SIZE, int(diameter))
+        self._idle_breathing = bool(idle_breathing)
         self._state = PRESENCE_IDLE
         self._phase_ms = 0
         self._target_level = 0.0
@@ -164,7 +171,7 @@ class PresenceOrb(QWidget):
         self._watched_window: QWidget | None = None
         self._application_state_override: Qt.ApplicationState | None = None
 
-        self.setFixedSize(ORB_SIZE, ORB_SIZE)
+        self.setFixedSize(self._diameter, self._diameter)
         self.setAttribute(
             Qt.WidgetAttribute.WA_TranslucentBackground,
             True,
@@ -195,6 +202,16 @@ class PresenceOrb(QWidget):
     def state(self) -> str:
         """Return the current resolved presence state."""
         return self._state
+
+    @property
+    def diameter(self) -> int:
+        """Return the fixed square size of the orb."""
+        return self._diameter
+
+    @property
+    def idle_breathing(self) -> bool:
+        """Return whether idle animates this orb."""
+        return self._idle_breathing
 
     @property
     def animations_enabled(self) -> bool:
@@ -293,6 +310,10 @@ class PresenceOrb(QWidget):
         height = float(self.height())
         unit = min(width, height) / float(ORB_SIZE)
         center = QPointF(width / 2.0, height / 2.0)
+        large = self._diameter >= LARGE_ORB_SIZE
+
+        if large:
+            self._paint_halo(painter, center, unit)
 
         if self._state == PRESENCE_LISTENING:
             self._paint_listening(painter, center, unit)
@@ -307,7 +328,72 @@ class PresenceOrb(QWidget):
         else:
             self._paint_idle(painter, center, unit)
 
+        if large:
+            self._paint_ring(painter, center, unit)
+
         painter.end()
+
+    def _idle_breath(self) -> float:
+        """Return a 0..1 breath value that only moves for a breathing idle."""
+        if not (self._animations and self._idle_breathing):
+            return 0.5
+        wave = math.sin(
+            2.0 * math.pi * self._phase_ms / float(IDLE_BREATH_PERIOD_MS)
+        )
+        return (wave + 1.0) / 2.0
+
+    def _paint_halo(
+        self, painter: QPainter, center: QPointF, unit: float
+    ) -> None:
+        """Paint light-only concentric rings instead of a blur effect."""
+        breath = self._idle_breath()
+        scale = 1.0 + 0.05 * (breath - 0.5) * 2.0
+        alpha_scale = 0.7 + 0.6 * breath
+        for radius_units, alpha in (
+            (11.5, 10),
+            (10.5, 14),
+            (9.5, 20),
+            (8.5, 28),
+        ):
+            radius = radius_units * unit * scale
+            painter.setBrush(
+                self._token_color(
+                    self._tokens.accent, int(alpha * alpha_scale)
+                )
+            )
+            painter.drawEllipse(center, radius, radius)
+
+    def _paint_ring(
+        self, painter: QPainter, center: QPointF, unit: float
+    ) -> None:
+        """Paint a thin outer ring made of three arc segments."""
+        radius = 13.0 * unit
+        rect = QRectF(
+            center.x() - radius,
+            center.y() - radius,
+            radius * 2.0,
+            radius * 2.0,
+        )
+        rotation = 0.0
+        if self._animations:
+            rotation = (
+                self._phase_ms * 360.0 / float(RING_ROTATION_PERIOD_MS)
+            ) % 360.0
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(
+            QPen(
+                self._token_color(self._tokens.accent, 150),
+                1.2,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        for start in (0.0, 120.0, 240.0):
+            painter.drawArc(
+                rect,
+                int((start + rotation) * 16),
+                int(64 * 16),
+            )
 
     def _paint_idle(
         self, painter: QPainter, center: QPointF, unit: float
@@ -475,9 +561,12 @@ class PresenceOrb(QWidget):
         if application_state is None:
             application_state = self._application_state_provider()
         app_active = application_state == Qt.ApplicationState.ApplicationActive
+        animates = self._state in ANIMATING_PRESENCE_STATES or (
+            self._state == PRESENCE_IDLE and self._idle_breathing
+        )
         should_animate = (
             self._animations
-            and self._state in ANIMATING_PRESENCE_STATES
+            and animates
             and visible
             and not minimized
             and app_active
@@ -491,6 +580,8 @@ class PresenceOrb(QWidget):
 
 __all__ = [
     "ANIMATING_PRESENCE_STATES",
+    "IDLE_BREATH_PERIOD_MS",
+    "LARGE_ORB_SIZE",
     "ORB_SIZE",
     "PRESENCE_ERROR",
     "PRESENCE_IDLE",
@@ -500,6 +591,7 @@ __all__ = [
     "PRESENCE_STATES",
     "PRESENCE_THINKING",
     "PRESENCE_TRANSCRIBING",
+    "RING_ROTATION_PERIOD_MS",
     "TIMER_INTERVAL_MS",
     "PresenceOrb",
     "resolve_presence",

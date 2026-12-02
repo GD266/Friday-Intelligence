@@ -10,6 +10,7 @@ from friday.core.logging import get_logger, setup_logging
 from friday.core.service import CoreService
 from friday.ui import MainWindow, create_application
 from friday.ui.theme import apply_theme
+from friday.ui.window_state import WindowStateStore
 
 logger = get_logger(__name__)
 
@@ -46,8 +47,8 @@ def main() -> int:
     # Create core service
     core = CoreService(settings=settings)
 
-    # Create main window
-    window = MainWindow(core)
+    # Create main window (persists geometry beside the config)
+    window = MainWindow(core, window_state_store=WindowStateStore())
     window.show()
 
     # Start core service

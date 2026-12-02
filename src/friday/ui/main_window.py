@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QKeyEvent,
     QKeySequence,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -81,6 +82,7 @@ from friday.ui.theme import (
     RADIUS_SMALL,
     SELECTION_EDGE,
     SPACING_SM,
+    SPACING_XL,
     SPACING_XS,
     Tokens,
     apply_font,
@@ -106,6 +108,7 @@ from friday.ui.voice_input import (
     VoiceInputController,
     VoiceInputResult,
 )
+from friday.ui.window_state import WindowState, WindowStateStore
 
 
 def _speech_tooltip(engine: str) -> str:
@@ -131,6 +134,11 @@ SIDEBAR_MIN_WIDTH = 200
 READING_COLUMN_WIDTH = 820
 READING_COLUMN_MIN_MARGIN = 24
 INPUT_MAX_LINES = 6
+HERO_ORB_SIZE = 120
+HERO_HINT = "Type below, or press Record voice to dictate."
+GLOW_FADE_STOP = 0.45
+GLOW_ALPHA = 178
+STATE_SAVE_DELAY_MS = 500
 CONVERSATION_TITLE_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 CONVERSATION_TIME_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 
@@ -150,6 +158,23 @@ def composer_input_height(
     minimum = line_height + frame
     maximum = line_height * max_lines + frame
     return int(max(minimum, min(document_height + frame, maximum)))
+
+
+def greeting_for(now: datetime, display_name: str = "") -> str:
+    """Return the local time-of-day greeting, addressed by name if set."""
+    hour = now.hour
+    if 5 <= hour < 12:
+        greeting = "Good morning"
+    elif 12 <= hour < 17:
+        greeting = "Good afternoon"
+    elif 17 <= hour < 22:
+        greeting = "Good evening"
+    else:
+        greeting = "Hello"
+    name = display_name.strip()
+    if not name:
+        return greeting
+    return f"{greeting}, {name}"
 
 
 class _ResizeFilter(QObject):
@@ -201,6 +226,39 @@ def _relative_time(timestamp: str) -> str:
     if seconds < 7 * 86400:
         return f"{seconds // 86400}d ago"
     return then.astimezone().strftime("%b %d")
+
+
+class HeaderGlowLine(QWidget):
+    """One-pixel accent fade under the header; static and mouse-transparent."""
+
+    def __init__(
+        self, tokens: Tokens, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._tokens = tokens
+        self.setFixedHeight(1)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Paint the accent-to-border gradient for this theme."""
+        painter = QPainter(self)
+        try:
+            width = float(max(1, self.width()))
+            gradient = QLinearGradient(0.0, 0.0, width, 0.0)
+            accent = QColor(self._tokens.accent)
+            accent.setAlpha(GLOW_ALPHA)
+            border = QColor(self._tokens.border)
+            gradient.setColorAt(0.0, accent)
+            gradient.setColorAt(GLOW_FADE_STOP, border)
+            gradient.setColorAt(1.0, border)
+            painter.fillRect(self.rect(), gradient)
+        finally:
+            painter.end()
 
 
 class ConversationItemDelegate(QStyledItemDelegate):
@@ -404,10 +462,26 @@ class ChatInput(QPlainTextEdit):
 class MainWindow(QMainWindow):
     """Main application window."""
 
-    def __init__(self, core_service: CoreService):
+    def __init__(
+        self,
+        core_service: CoreService,
+        *,
+        clock=None,
+        window_state_store: WindowStateStore | None = None,
+    ):
         super().__init__()
         self._core = core_service
         self._tokens: Tokens = tokens_for_app(QApplication.instance())
+        self._clock = clock if clock is not None else datetime.now
+        self._window_state_store = window_state_store
+        self._restored_window_state: WindowState | None = (
+            window_state_store.load()
+            if window_state_store is not None
+            else None
+        )
+        self._maximized_restored = False
+        self._hero_greeting_text = ""
+        self._display_name = ""
         self._streaming = False
         self._presence_streaming = False
         self._presence_speaking = False
@@ -437,6 +511,10 @@ class MainWindow(QMainWindow):
         self._ui_bridge.clipboard_requested.connect(
             self._on_clipboard_requested
         )
+        self._state_save_timer = QTimer(self)
+        self._state_save_timer.setSingleShot(True)
+        self._state_save_timer.setInterval(STATE_SAVE_DELAY_MS)
+        self._state_save_timer.timeout.connect(self._save_window_state)
         # Create AudioPlayer and connect bridge signals
         self._audio_player = AudioPlayer(self)
         self._ui_bridge.play_audio_requested.connect(self._on_play_audio_requested)
@@ -487,13 +565,22 @@ class MainWindow(QMainWindow):
         configured_height = getattr(
             ui_settings, "window_height", DEFAULT_WINDOW_HEIGHT
         )
+        self._display_name = str(
+            getattr(ui_settings, "display_name", "") or ""
+        )
 
         self.setWindowTitle("FRIDAY 2.0")
         self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-        self.resize(
-            max(int(configured_width), MIN_WINDOW_WIDTH),
-            max(int(configured_height), MIN_WINDOW_HEIGHT),
-        )
+        saved = self._restored_window_state
+        if saved is not None:
+            self.setGeometry(
+                saved.x, saved.y, saved.width, saved.height
+            )
+        else:
+            self.resize(
+                max(int(configured_width), MIN_WINDOW_WIDTH),
+                max(int(configured_height), MIN_WINDOW_HEIGHT),
+            )
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -586,6 +673,9 @@ class MainWindow(QMainWindow):
         self._ping_button.setVisible(self._debug_enabled)
         root_layout.addWidget(self._header)
 
+        self._glow_line = HeaderGlowLine(self._tokens)
+        root_layout.addWidget(self._glow_line)
+
         self._splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter.setHandleWidth(1)
         self._splitter.setChildrenCollapsible(False)
@@ -662,6 +752,13 @@ class MainWindow(QMainWindow):
         self._splitter.setStretchFactor(1, 1)
         self._sidebar_width = SIDEBAR_WIDTH
         self._splitter.setSizes([SIDEBAR_WIDTH, 840])
+        if saved is not None:
+            self._sidebar_width = saved.sidebar_width
+            self._splitter.setSizes(
+                [saved.sidebar_width, max(1, saved.width - saved.sidebar_width)]
+            )
+            if not saved.sidebar_visible:
+                self._sidebar.setVisible(False)
 
         self._transcript = QTextEdit()
         self._transcript.setReadOnly(True)
@@ -693,18 +790,49 @@ class MainWindow(QMainWindow):
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.addWidget(self._transcript, 0, 0)
 
-        self._empty_state = QLabel(
-            "Hi, I'm FRIDAY\n"
-            "Type below, or press Record voice to dictate."
-        )
-        set_ui_role(self._empty_state, "empty")
-        self._empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_state = QWidget(self._transcript.viewport())
         self._empty_state.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
-        panel_layout.addWidget(
-            self._empty_state, 0, 0, Qt.AlignmentFlag.AlignCenter
+        self._hero_resize_filter = _ResizeFilter(
+            self._layout_hero, self
         )
+        self._transcript.viewport().installEventFilter(
+            self._hero_resize_filter
+        )
+        hero_layout = QVBoxLayout(self._empty_state)
+        hero_layout.setContentsMargins(0, 0, 0, 0)
+        hero_layout.setSpacing(SPACING_SM)
+        hero_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._hero_orb = PresenceOrb(
+            self._tokens,
+            diameter=HERO_ORB_SIZE,
+            idle_breathing=True,
+            animations=animations_enabled,
+            parent=self._empty_state,
+        )
+        hero_layout.addWidget(
+            self._hero_orb, 0, Qt.AlignmentFlag.AlignHCenter
+        )
+
+        self._hero_greeting = QLabel()
+        set_ui_role(self._hero_greeting, "heroTitle")
+        self._hero_greeting.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hero_greeting.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        hero_layout.addWidget(
+            self._hero_greeting, 0, Qt.AlignmentFlag.AlignHCenter
+        )
+
+        self._hero_hint = QLabel(HERO_HINT)
+        set_ui_role(self._hero_hint, "heroHint")
+        self._hero_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_layout.addWidget(
+            self._hero_hint, 0, Qt.AlignmentFlag.AlignHCenter
+        )
+
         layout.addWidget(self._transcript_panel, 1)
 
         self._sidebar_shortcut = QShortcut(
@@ -827,6 +955,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._footer)
 
         self._apply_input_height()
+        self._layout_hero()
+        self._update_empty_state()
 
     def _apply_input_height(self) -> None:
         """Grow the composer input from one to six lines, then scroll."""
@@ -872,22 +1002,95 @@ class MainWindow(QMainWindow):
         self._transcript.setViewportMargins(margin, 0, margin, 0)
 
     def _update_empty_state(self) -> None:
-        """Show the welcome overlay only while the transcript is empty."""
-        self._empty_state.setVisible(
-            self._transcript.document().isEmpty()
+        """Show the hero only while the transcript is empty."""
+        empty = self._transcript.document().isEmpty()
+        if empty and not self._empty_state.isVisible():
+            self._refresh_hero_greeting()
+            self._layout_hero()
+        self._empty_state.setVisible(empty)
+
+    def _layout_hero(self) -> None:
+        """Cover exactly the transcript viewport so the hero centers in it."""
+        if not hasattr(self, "_empty_state"):
+            return
+        self._empty_state.setGeometry(self._transcript.viewport().rect())
+        self._elide_hero_text()
+
+    def _refresh_hero_greeting(self) -> None:
+        """Recompute the greeting when the hero becomes visible."""
+        self._hero_greeting_text = greeting_for(
+            self._clock(), self._display_name
         )
+        self._elide_hero_text()
+
+    def _elide_hero_text(self) -> None:
+        """Keep the hero inside the transcript viewport at any width."""
+        if not hasattr(self, "_hero_greeting"):
+            return
+        available = max(
+            HERO_ORB_SIZE,
+            self._transcript.viewport().width() - 2 * SPACING_XL,
+        )
+        self._hero_greeting.setMaximumWidth(available)
+        metrics = QFontMetrics(self._hero_greeting.font())
+        self._hero_greeting.setText(
+            metrics.elidedText(
+                self._hero_greeting_text,
+                Qt.TextElideMode.ElideRight,
+                available,
+            )
+        )
+        self._hero_hint.setMaximumWidth(available)
 
     def _toggle_sidebar(self) -> None:
         """Hide or show the conversation sidebar (session only)."""
         if self._sidebar.isVisible():
             self._sidebar_width = self._sidebar.width()
             self._sidebar.hide()
+            self._schedule_state_save()
             return
         self._sidebar.show()
         total = max(self._splitter.width(), self.width())
         self._splitter.setSizes(
             [self._sidebar_width, max(1, total - self._sidebar_width)]
         )
+        self._schedule_state_save()
+
+    def _schedule_state_save(self) -> None:
+        """Debounce the sidebar-triggered state write."""
+        if self._window_state_store is not None:
+            self._state_save_timer.start()
+
+    def _save_window_state(self) -> bool:
+        """Write the current geometry and sidebar preference."""
+        if self._window_state_store is None:
+            return False
+        rect = (
+            self.normalGeometry() if self.isMaximized() else self.geometry()
+        )
+        width = self._sidebar.width() if self._sidebar.isVisible() else 0
+        sidebar_width = max(
+            1, width or self._sidebar_width or SIDEBAR_WIDTH
+        )
+        return self._window_state_store.save(
+            WindowState(
+                x=rect.x(),
+                y=rect.y(),
+                width=rect.width(),
+                height=rect.height(),
+                maximized=self.isMaximized(),
+                sidebar_visible=self._sidebar.isVisible(),
+                sidebar_width=sidebar_width,
+            )
+        )
+
+    def showEvent(self, event) -> None:
+        """Restore a maximized window once it has been shown."""
+        super().showEvent(event)
+        saved = self._restored_window_state
+        if saved is not None and saved.maximized and not self._maximized_restored:
+            self._maximized_restored = True
+            self.showMaximized()
 
     def resizeEvent(self, event) -> None:
         """Keep the reading column, model label, and debug ping placed."""
@@ -896,6 +1099,8 @@ class MainWindow(QMainWindow):
             return
         self._apply_reading_column()
         self._update_model_label()
+        self._layout_hero()
+        self._elide_hero_text()
         ping = getattr(self, "_ping_button", None)
         if ping is not None and ping.isVisible():
             ping.move(
@@ -1431,12 +1636,13 @@ class MainWindow(QMainWindow):
             or self._presence_speech_error
             or self._presence_chat_error
         )
-        self._presence_orb.set_inputs(
-            voice_state,
-            streaming,
-            self._presence_speaking,
-            core_ok,
-        )
+        for orb in (self._presence_orb, self._hero_orb):
+            orb.set_inputs(
+                voice_state,
+                streaming,
+                self._presence_speaking,
+                core_ok,
+            )
 
     @Slot(str)
     def _on_presence_voice_state_changed(self, state: str) -> None:
@@ -1445,8 +1651,9 @@ class MainWindow(QMainWindow):
 
     @Slot(float)
     def _on_presence_voice_level(self, level: float) -> None:
-        """Forward the existing microphone level to the orb only."""
+        """Forward the existing microphone level to both orbs only."""
         self._presence_orb.set_mic_level(level)
+        self._hero_orb.set_mic_level(level)
 
     @Slot()
     def _on_presence_send_attempted(self) -> None:
@@ -2021,7 +2228,8 @@ class MainWindow(QMainWindow):
         self._voice_button.setEnabled(False)
 
     def closeEvent(self, event) -> None:
-        """Deny pending requests and stop the core on window close."""
+        """Save geometry, deny pending requests, and stop the core."""
+        self._save_window_state()
         self._close_confirm_dialog()
         # Discard a recording and stop speech before tearing the core down.
         self._voice_input.dispose()
